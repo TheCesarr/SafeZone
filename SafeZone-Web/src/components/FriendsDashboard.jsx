@@ -64,7 +64,7 @@ const FriendsDashboard = ({
             }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginRight: '20px', color: textColor, fontWeight: 'bold' }}>
                     <span style={{ color: '#8e9297' }}>👋</span>
-                    Friends
+                    Arkadaşlar
                 </div>
                 <div style={{ width: '1px', height: '24px', backgroundColor: borderColor, marginRight: '20px' }}></div>
 

@@ -267,6 +267,10 @@ const ChatArea = ({
                         const sender = typeof msg === 'string' ? msg.split(': ')[0] : (selectedDM ? msg.sender : msg.sender);
                         const text = (typeof msg === 'string' ? msg.split(': ').slice(1).join(': ') : (selectedDM ? msg.content : (msg.content || msg.text))) || "";
                         const isMe = sender === currentUser.username;
+                        // Same identity as the member list: display name + chosen avatar colour
+                        const senderMember = serverMembers.find(m => m.username === sender);
+                        const senderName = senderMember?.display_name || (isMe ? currentUser.display_name : null) || sender;
+                        const senderColor = senderMember?.avatar_color || (isMe ? currentUser.avatar_color : null) || '#5865F2';
                         const isMentioned = !isMe && text.toLowerCase().includes(`@${currentUser.username.toLowerCase()}`);
 
                         // Group consecutive messages from the same sender
@@ -362,7 +366,7 @@ const ChatArea = ({
                                                             username: sender,
                                                             display_name: member.display_name,
                                                             avatar_url: member.avatar_url,
-                                                            avatar_color: member.avatar_color || (isMe ? '#3ba55c' : '#5865F2'),
+                                                            avatar_color: senderColor,
                                                             status: member.status || 'offline',
                                                             role_color: member.role_color,
                                                             highest_role: member.highest_role,
@@ -376,7 +380,7 @@ const ChatArea = ({
                                                     width: '38px',
                                                     height: '38px',
                                                     borderRadius: '50%',
-                                                    background: `linear-gradient(135deg, ${isMe ? '#3ba55c' : '#5865F2'}, ${isMe ? '#2d8049' : '#4752c4'})`,
+                                                    background: senderColor,
                                                     display: 'flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
@@ -390,7 +394,7 @@ const ChatArea = ({
                                                 {(() => {
                                                     const member = serverMembers.find(m => m.username === sender);
                                                     if (member && member.avatar_url) return <img src={getUrl(member.avatar_url)} alt="avatar" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />;
-                                                    return sender.slice(0, 2).toUpperCase();
+                                                    return senderName.slice(0, 2).toUpperCase();
                                                 })()}
                                             </div>
                                         )}
@@ -408,7 +412,7 @@ const ChatArea = ({
                                                                 username: sender,
                                                                 display_name: member.display_name,
                                                                 avatar_url: member.avatar_url,
-                                                                avatar_color: member.avatar_color || (isMe ? '#3ba55c' : '#5865F2'),
+                                                                avatar_color: senderColor,
                                                                 status: member.status || 'offline',
                                                                 role_color: member.role_color,
                                                                 highest_role: member.highest_role,
@@ -421,11 +425,12 @@ const ChatArea = ({
                                                     style={{
                                                         fontWeight: '600',
                                                         fontSize: '15px',
-                                                        color: getRoleColor(sender) || (isMe ? '#3ba55c' : (colors?.text || '#fff')),
+                                                        color: getRoleColor(sender) || colors?.text || '#fff',
                                                         cursor: 'pointer'
                                                     }}
+                                                    title={senderName !== sender ? `@${sender}` : undefined}
                                                 >
-                                                    {sender}
+                                                    {senderName}
                                                 </span>
                                                 <span style={{
                                                     fontSize: '11px',

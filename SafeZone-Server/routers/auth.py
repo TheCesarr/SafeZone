@@ -1,14 +1,20 @@
 from fastapi import APIRouter, Request
-from models import UserRegister, UserLogin, UserReset, AdminLogin
+from models import UserRegister, UserLogin, UserReset
 from database import get_db_connection
 from utils import log_event, rate_limit_check, safe_error
-from config import ADMIN_SECRET
 import bcrypt
 import secrets
 import sqlite3
 import random
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+# Used to equalise timing when a login e-mail doesn't exist.
+_DUMMY_HASH = bcrypt.hashpw(b"safezone-dummy-password", bcrypt.gensalt())
+
+# Same message for unknown e-mail and wrong PIN, so reset can't be used to
+# find out which e-mails are registered.
+_RESET_FAIL_MSG = "E-Posta veya kurtarma PIN kodu hatalı."
 
 @router.post("/register")
 async def register(user: UserRegister, request: Request):
@@ -70,9 +76,12 @@ async def register(user: UserRegister, request: Request):
 
 @router.post("/login")
 async def login(user: UserLogin, request: Request):
-    # Rate limit: max 10 login attempts per IP per minute
+    # Rate limit: per IP 10 attempts / minute, and per account 10 attempts / 15 min
+    # so one password can't be guessed from many IPs.
     client_ip = request.client.host
     allowed, err = rate_limit_check(client_ip, "login", max_attempts=10, window_seconds=60)
+    if allowed:
+        allowed, err = rate_limit_check((user.email or "").strip().lower(), "login_email", max_attempts=10, window_seconds=900)
     if not allowed:
         return {"status": "error", "message": err}
     try:
@@ -85,6 +94,9 @@ async def login(user: UserLogin, request: Request):
         
         if not db_user:
             conn.close()
+            # Spend the same bcrypt time as a real check so response time
+            # doesn't reveal whether the e-mail is registered.
+            bcrypt.checkpw(user.password.encode('utf-8'), _DUMMY_HASH)
             return {"status": "error", "message": "E-Posta veya şifre hatalı."}
             
         # Verify password
@@ -113,47 +125,6 @@ async def login(user: UserLogin, request: Request):
         traceback.print_exc()
         return safe_error(e, "login")
 
-@router.post("/admin-login")
-async def admin_login(data: AdminLogin):
-    try:
-        # Check Master Key
-        if data.secret != ADMIN_SECRET:
-            return {"status": "error", "message": "Invalid Admin Secret"}
-            
-        conn = get_db_connection()
-        c = conn.cursor()
-        
-        # Find default ADMIN user (or any sysadmin)
-        c.execute("SELECT * FROM users WHERE is_sysadmin = 1 ORDER BY id ASC LIMIT 1")
-        admin_user = c.fetchone()
-        
-        if not admin_user:
-            conn.close()
-            return {"status": "error", "message": "No SysAdmin found in database."}
-            
-        # Generate new token
-        new_token = secrets.token_hex(16)
-        c.execute("UPDATE users SET token = ? WHERE id = ?", (new_token, admin_user['id']))
-        conn.commit()
-        conn.close()
-        
-        log_event("AUTH", f"Admin Auto-Login: {admin_user['username']}")
-        
-        return {
-            "status": "success", 
-            "token": new_token, 
-            "username": admin_user['username'], 
-            "display_name": admin_user['display_name'], 
-            "discriminator": admin_user['discriminator'],
-            "email": admin_user['email'],
-            "is_sysadmin": True
-        }
-        
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return safe_error(e, "admin-login")
-
 @router.post("/verify")
 async def verify_token(data: dict):
     try:
@@ -178,7 +149,9 @@ async def verify_token(data: dict):
                 "is_sysadmin": bool(user['is_sysadmin']),
                 "avatar_url": user['avatar_url'],
                 "avatar_color": user['avatar_color'] or '#5865F2',
-                "status": user['status'] or 'online'
+                # Separate key: a second "status" used to overwrite "success" with the
+                # presence value, so the client rejected every stored session on restart.
+                "user_status": user['status'] or 'online'
             }
         else:
             return {"status": "error", "message": "Invalid token"}
@@ -188,7 +161,15 @@ async def verify_token(data: dict):
         return safe_error(e, "verify")
 
 @router.post("/reset")
-async def reset_password(data: UserReset):
+async def reset_password(data: UserReset, request: Request):
+    # Rate limit: the recovery PIN is only 4 digits, so brute force must be blocked.
+    # Per IP: 5 attempts / 10 min. Per e-mail: 5 attempts / hour (stops distributed guessing).
+    client_ip = request.client.host
+    allowed, err = rate_limit_check(client_ip, "reset", max_attempts=5, window_seconds=600)
+    if allowed:
+        allowed, err = rate_limit_check((data.email or "").strip().lower(), "reset_email", max_attempts=5, window_seconds=3600)
+    if not allowed:
+        return {"status": "error", "message": err}
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -199,12 +180,12 @@ async def reset_password(data: UserReset):
         
         if not user:
             conn.close()
-            return {"status": "error", "message": "Kullanıcı bulunamadı."}
+            return {"status": "error", "message": _RESET_FAIL_MSG}
             
         # Check PIN
-        if user['recovery_pin'] != data.recovery_pin:
+        if not user['recovery_pin'] or not secrets.compare_digest(str(user['recovery_pin']), str(data.recovery_pin)):
             conn.close()
-            return {"status": "error", "message": "Kurtarma PIN kodu hatalı!"}
+            return {"status": "error", "message": _RESET_FAIL_MSG}
             
         # Update Password
         new_hashed = bcrypt.hashpw(data.new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
@@ -220,4 +201,3 @@ async def reset_password(data: UserReset):
         traceback.print_exc()
         return safe_error(e, "reset")
 
-# (Duplicate /admin-login endpoint removed — the correct one is defined above at line 116)

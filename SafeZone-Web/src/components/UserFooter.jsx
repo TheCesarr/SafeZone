@@ -149,16 +149,66 @@ const UserFooter = ({
             {/* 1. Voice Connection Status Panel */}
             {activeVoiceChannel && (
                 <div className="animate-fade-in" style={{ marginBottom: '12px', padding: '10px', borderRadius: '8px', backgroundColor: 'rgba(52, 199, 89, 0.1)', border: '1px solid rgba(52, 199, 89, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ overflow: 'hidden' }}>
+                    <div style={{ overflow: 'hidden', minWidth: 0 }}>
                         <div style={{ color: '#34C759', fontSize: '11px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <span className="animate-pulse">●</span> SES BAĞLI
                         </div>
                         <div style={{ fontSize: '12px', color: textColor, fontWeight: '500', marginTop: '2px' }}>{activeVoiceChannel.name}</div>
                         <div style={{ fontSize: '10px', color: mutedColor }}>{selectedServer?.name}</div>
                     </div>
+                    {/* Voice-only controls live with the voice panel, so the footer has room for the name */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+                    {/* AI noise suppression */}
+                    <button
+                        onClick={onToggleNoiseCancellation}
+                        className="interactive-button"
+                        title={isNoiseCancelled ? 'AI Gürültü Engelleme: AÇIK (RNNoise)' : 'AI Gürültü Engelleme: KAPALI'}
+                        style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: isNoiseCancelled ? '#3BA55C' : mutedColor,
+                            padding: '8px',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            position: 'relative',
+                            ...(isNoiseCancelled ? {
+                                animation: 'noisePulse 2s ease-in-out infinite',
+                            } : {})
+                        }}
+                    >
+                        <IconNoise />
+                    </button>
+
+                    {/* Screen share */}
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            if (!canSpeak) return;
+                            if (isScreenSharing) {
+                                stopScreenShare();
+                            } else {
+                                onScreenShare();
+                            }
+                        }}
+                        disabled={!activeVoiceChannel || !canSpeak}
+                        className="interactive-button"
+                        title={!canSpeak ? 'Yayın Yetkiniz Yok' : (isScreenSharing ? "Paylaşımı Durdur" : "Ekran Paylaş")}
+                        style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: !canSpeak ? '#72767d' : (isScreenSharing ? '#ed4245' : (activeVoiceChannel ? mutedColor : (colors?.textMuted || '#4f545c'))),
+                            padding: '8px',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            cursor: (activeVoiceChannel && canSpeak) ? 'pointer' : 'not-allowed',
+                            position: 'relative'
+                        }}
+                    >
+                        {isScreenSharing && <div style={{ position: 'absolute', width: '100%', height: '2px', background: '#ed4245', transform: 'rotate(45deg)', opacity: 0.8 }}></div>}
+                        <IconScreen />
+                    </button>
                     <button onClick={onDisconnect} className="interactive-button" title="Bağlantıyı Kes" style={{ background: 'transparent', border: 'none', color: '#ed4245', padding: '8px' }}>
                         <IconDisconnect />
                     </button>
+                    </div>
                 </div>
             )}
 
@@ -170,11 +220,11 @@ const UserFooter = ({
                     className="interactive-button"
                     style={{ position: 'relative', borderRadius: '50%', padding: 0 }}
                 >
-                    <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: '#36393f', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', overflow: 'hidden', boxShadow: '0 2px 5px rgba(0,0,0,0.2)' }}>
+                    <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: authState.user.avatar_color || '#5865F2', color: '#fff', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', overflow: 'hidden', boxShadow: '0 2px 5px rgba(0,0,0,0.2)' }}>
                         {authState.user.avatar_url ? (
                             <img src={`${getUrl(authState.user.avatar_url)}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
-                            authState.user.username.slice(0, 2).toUpperCase()
+                            (authState.user.display_name || authState.user.username).slice(0, 2).toUpperCase()
                         )}
                     </div>
                     <div style={{
@@ -209,7 +259,7 @@ const UserFooter = ({
                     </div>
                 </div>
 
-                <div style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
+                <div style={{ marginLeft: 'auto', display: 'flex', gap: '2px', flexShrink: 0 }}>
                     {/* Microphone */}
                     <button
                         onClick={() => {
@@ -249,53 +299,6 @@ const UserFooter = ({
                         {isDeafened ? <IconHeadphonesOff /> : <IconHeadphones />}
                     </button>
 
-                    {/* Settings */}
-                    <button
-                        onClick={onToggleNoiseCancellation}
-                        className="interactive-button"
-                        title={isNoiseCancelled ? 'AI Gürültü Engelleme: AÇIK (RNNoise)' : 'AI Gürültü Engelleme: KAPALI'}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: isNoiseCancelled ? '#3BA55C' : mutedColor,
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            position: 'relative',
-                            ...(isNoiseCancelled ? {
-                                animation: 'noisePulse 2s ease-in-out infinite',
-                            } : {})
-                        }}
-                    >
-                        <IconNoise />
-                    </button>
-
-                    {/* Screen Share (Only when active) */}
-                    <button
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            if (!canSpeak) return;
-                            if (isScreenSharing) {
-                                stopScreenShare();
-                            } else {
-                                onScreenShare();
-                            }
-                        }}
-                        disabled={!activeVoiceChannel || !canSpeak}
-                        className="interactive-button"
-                        title={!canSpeak ? 'Yayın Yetkiniz Yok' : (isScreenSharing ? "Paylaşımı Durdur" : "Ekran Paylaş")}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: !canSpeak ? '#72767d' : (isScreenSharing ? '#ed4245' : (activeVoiceChannel ? mutedColor : (colors?.textMuted || '#4f545c'))),
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            cursor: (activeVoiceChannel && canSpeak) ? 'pointer' : 'not-allowed',
-                            position: 'relative'
-                        }}
-                    >
-                        {isScreenSharing && <div style={{ position: 'absolute', width: '100%', height: '2px', background: '#ed4245', transform: 'rotate(45deg)', opacity: 0.8 }}></div>}
-                        <IconScreen />
-                    </button>
                 </div>
             </div>
         </div>

@@ -33,7 +33,7 @@ export const useAuth = () => {
                                 is_sysadmin: data.is_sysadmin,
                                 avatar_url: data.avatar_url || null,
                                 avatar_color: data.avatar_color || '#5865F2',
-                                status: data.status || 'online'
+                                status: data.user_status || 'online'
                             }
                         });
                     } else {
@@ -76,7 +76,7 @@ export const useAuth = () => {
                         is_sysadmin: data.is_sysadmin,
                         avatar_url: data.avatar_url || null,
                         avatar_color: data.avatar_color || '#5865F2',
-                        status: data.status || 'online'
+                        status: data.user_status || 'online'
                     }
                 });
             } else {
@@ -150,36 +150,6 @@ export const useAuth = () => {
         }
     }
 
-    const handleAdminLogin = async (secret) => {
-        setAuthError(null);
-        try {
-            const res = await fetch(getUrl('/auth/admin-login'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ secret })
-            });
-            const data = await res.json();
-            if (data.status === 'success') {
-                localStorage.setItem('safezone_token', data.token);
-                setAuthState({
-                    token: data.token,
-                    user: {
-                        username: data.username,
-                        display_name: data.display_name,
-                        discriminator: data.discriminator,
-                        email: data.email,
-                        is_sysadmin: true // FORCE TRUE for Admin Login
-                    }
-                });
-            } else {
-                setAuthError(data.message);
-            }
-        } catch (err) {
-            setAuthError('Admin Giriş Hatası!');
-            console.error(err);
-        }
-    }
-
     const handleLogout = () => {
         localStorage.removeItem('safezone_token');
         setAuthState({ token: null, user: null });
@@ -204,7 +174,6 @@ export const useAuth = () => {
         handleRegister,
         handleResetPassword,
         handleLogout,
-        handleAdminLogin,
         updateUser
     };
 }

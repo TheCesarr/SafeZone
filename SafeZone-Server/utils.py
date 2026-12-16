@@ -318,24 +318,55 @@ def check_server_membership(user_id: int, server_id: str) -> bool:
         logger.exception("check_server_membership error")
         return False
 
-def check_channel_membership(user_id: int, channel_id: str) -> bool:
+def can_bypass_channel_locks(user_id: int, server_id: str) -> bool:
+    """Owner, SysAdmin, ADMINISTRATOR and MANAGE_CHANNELS see every channel,
+    so the people who manage locks can never lock themselves out."""
+    perms = get_user_permissions(user_id, server_id)  # ALL_PERMISSIONS for owner/sysadmin/admin
+    return bool(perms & (PERM_ADMINISTRATOR | PERM_MANAGE_CHANNELS))
+
+
+def check_channel_access(user_id: int, channel_id: str, permission: int = PERM_VIEW_CHANNELS) -> bool:
     """
-    Returns True if the user is a member of the server that owns the given channel.
-    Use this to guard any channel-specific data endpoint.
+    Single gate for anything channel-specific (read, search, pins, reactions,
+    joining the text/voice room).
+
+    1. The channel must exist and the user must have `permission` in its server
+       (this also covers membership, owner and SysAdmin).
+    2. If the channel is private (locked), the user must hold one of the roles
+       allowed into it, unless they can bypass locks (see above).
     """
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        # Get the server_id this channel belongs to
-        c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
+        c.execute("SELECT server_id, is_private FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        conn.close()
         if not channel:
+            conn.close()
             return False
-        return check_server_membership(user_id, channel['server_id'])
+        server_id = channel['server_id']
+        if not check_permission(user_id, server_id, permission):
+            conn.close()
+            return False
+        if not channel['is_private']:
+            conn.close()
+            return True
+        c.execute("""
+            SELECT 1 FROM channel_role_access cra
+            JOIN user_roles ur ON ur.role_id = cra.role_id
+            WHERE cra.channel_id = ? AND ur.user_id = ? AND ur.server_id = ?
+            LIMIT 1
+        """, (channel_id, user_id, server_id))
+        has_role = c.fetchone() is not None
+        conn.close()
+        return has_role or can_bypass_channel_locks(user_id, server_id)
     except Exception:
-        logger.exception("check_channel_membership error")
+        logger.exception("check_channel_access error")
         return False
+
+
+def check_channel_membership(user_id: int, channel_id: str) -> bool:
+    """Kept for existing callers: now also respects locked channels."""
+    return check_channel_access(user_id, channel_id, PERM_VIEW_CHANNELS)
 
 def create_audit_log(server_id: str, user_id: int, action: str, 
                      target_type: str = None, target_id: str = None, details: str = None):

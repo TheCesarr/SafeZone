@@ -8,6 +8,9 @@ const PAGE_SIZE = 50;
 // v2: Added connectToChannel and message handling
 export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
     const currentUsername = authState.user?.username || '';
+    // Ref so WebSocket handlers (created once) always see the current name
+    const usernameRef = useRef(currentUsername);
+    usernameRef.current = currentUsername;
 
     const [messages, setMessages] = useState([]);
     const [inputText, setInputText] = useState("");
@@ -111,6 +114,8 @@ export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
             setMessages(msgs);
             setHasMore(msgs.length >= PAGE_SIZE);
         } else if (msg.type === 'typing') {
+            // The server echoes typing events back to the sender; don't show "you are typing"
+            if (msg.sender === usernameRef.current) return;
             setTypingUsers(prev => {
                 const newSet = new Set(prev);
                 newSet.add(msg.sender);

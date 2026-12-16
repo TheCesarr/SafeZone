@@ -2,9 +2,10 @@ const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification } = 
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
+const globalPtt = require('./globalPtt.cjs');
 
 // ── Build Config ──────────────────────────────────────────────────────────────
-let buildConfig = { type: 'client', adminSecret: '' };
+let buildConfig = { type: 'client' };
 try {
     buildConfig = require('./build_config.cjs');
     console.log(`[Electron] Build Type: ${buildConfig.type}`);
@@ -93,7 +94,15 @@ ipcMain.handle('check-for-updates', () => {
 
 // ── IPC Handlers ──────────────────────────────────────────────────────────────
 ipcMain.handle('get-build-type', () => buildConfig.type);
-ipcMain.handle('get-admin-secret', () => buildConfig.adminSecret);
+
+// Global push-to-talk: works while a game or another app is in front
+globalPtt.init((channel) => {
+    BrowserWindow.getAllWindows().forEach(w => {
+        if (!w.isDestroyed()) w.webContents.send(channel);
+    });
+});
+ipcMain.handle('ptt-set-key', (event, domCode) => globalPtt.setKey(domCode));
+ipcMain.handle('ptt-is-available', () => globalPtt.isAvailable());
 
 // Expose server address to renderer (so api.js can use it without hardcoding)
 ipcMain.handle('get-server-url', () => SERVER_BASE);
@@ -183,6 +192,10 @@ function createWindow() {
 }
 
 app.whenReady().then(createWindow);
+
+app.on('will-quit', () => {
+    globalPtt.shutdown();
+});
 
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

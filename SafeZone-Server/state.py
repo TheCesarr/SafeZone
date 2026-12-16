@@ -90,3 +90,42 @@ async def broadcast_user_list(room_id: str):
             await conn['ws'].send_text(json.dumps(message))
         except:
             pass
+
+
+async def enforce_room_access(server_id: str):
+    """
+    Disconnect everyone in this server's open text/voice rooms who no longer has
+    access (channel got locked, role removed/deleted, kicked or banned).
+    Without this, people already inside a room would keep reading/talking until
+    they reconnected.
+    """
+    from utils import check_channel_access  # local import: utils <-> state stay decoupled
+
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT id FROM channels WHERE server_id = ?", (server_id,))
+    channel_ids = {row['id'] for row in c.fetchall()}
+
+    for room_id in list(rooms.keys()):
+        if room_id not in channel_ids:
+            continue
+        room = rooms[room_id]
+        removed = False
+        for conn_info in list(room.active_connections):
+            c.execute("SELECT id FROM users WHERE username = ?", (conn_info['user_id'],))
+            row = c.fetchone()
+            if row and check_channel_access(row['id'], room_id):
+                continue
+            try:
+                await conn_info['ws'].send_text(json.dumps({"type": "access_revoked", "channel_id": room_id}))
+                await conn_info['ws'].close(code=4003)
+            except Exception:
+                pass
+            if conn_info in room.active_connections:
+                room.active_connections.remove(conn_info)
+            removed = True
+        if removed:
+            await broadcast_user_list(room_id)
+    conn.close()
+    await broadcast_room_update()

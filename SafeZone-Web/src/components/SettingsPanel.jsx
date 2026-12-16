@@ -1,10 +1,9 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { getTheme, getPalettes, getPaletteName } from '../utils/themes';
 import { getUrl } from '../utils/api';
 import toast from '../utils/toast';
 
-const SettingsPanel = ({
-    show,
+const SettingsPanelInner = ({
     onClose,
     authState,
     onProfileUpdate,
@@ -28,10 +27,23 @@ const SettingsPanel = ({
     setIsPTTMode,
     getFriendlyName
 }) => {
-    if (!show) return null;
-
     const [activeTab, setActiveTab] = useState('profile');
     const [capturingKeybind, setCapturingKeybind] = useState(null); // 'ptt' | 'mute' | 'deafen' | null
+    // Whether the desktop app can watch the PTT key while another window (a game) is focused
+    const [globalPttAvailable, setGlobalPttAvailable] = useState(false);
+    useEffect(() => {
+        window.SAFEZONE_API?.isGlobalPttAvailable?.().then(ok => setGlobalPttAvailable(!!ok)).catch(() => {});
+    }, []);
+
+    // Escape closes the panel like every other dialog. While a keybind is being
+    // captured, Escape is left alone so it can be bound / cancel the capture.
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key === 'Escape' && !capturingKeybind) onClose?.();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [capturingKeybind, onClose]);
 
     // Profile Edit State
     const [editDisplayName, setEditDisplayName] = useState(authState.user?.display_name || "");
@@ -243,7 +255,7 @@ const SettingsPanel = ({
                                             border: '2px solid rgba(255,255,255,0.2)'
                                         }}
                                     >
-                                        {!(avatarPreview || authState.user?.avatar_url) && authState.user?.display_name?.[0]?.toUpperCase()}
+                                        {!(avatarPreview || authState.user?.avatar_url) && (authState.user?.display_name || authState.user?.username || '').slice(0, 2).toUpperCase()}
                                         <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'rgba(0,0,0,0.6)', fontSize: '10px', textAlign: 'center', padding: '2px' }}>DEĞİŞTİR</div>
                                     </div>
                                     <input type="file" ref={fileInputRef} onChange={handleAvatarUpload} style={{ display: 'none' }} accept="image/*" />
@@ -252,7 +264,7 @@ const SettingsPanel = ({
                                     <h3 style={{ marginBottom: '5px', color: colors?.text || '#fff' }}>{authState.user?.username}</h3>
                                     <div style={{ marginBottom: '15px' }}>
                                         <label style={{ display: 'block', fontSize: '12px', color: colors?.textMuted || '#bbb', marginBottom: '5px' }}>GÖRÜNEN İSİM</label>
-                                        <input type="text" value={editDisplayName} onChange={e => setEditDisplayName(e.target.value)} style={{ background: colors?.background || 'rgba(0,0,0,0.2)', border: `1px solid ${colors?.border || 'rgba(255,255,255,0.1)'}`, padding: '10px', color: colors?.text || '#fff', width: '100%', borderRadius: '4px' }} />
+                                        <input type="text" value={editDisplayName} onChange={e => setEditDisplayName(e.target.value)} style={{ background: colors?.background || 'rgba(0,0,0,0.2)', border: `1px solid ${colors?.border || 'rgba(255,255,255,0.1)'}`, padding: '10px', color: colors?.text || '#fff', width: '100%', boxSizing: 'border-box', borderRadius: '4px' }} />
                                     </div>
                                     <div style={{ marginBottom: '15px' }}>
                                         <label style={{ display: 'block', fontSize: '12px', color: colors?.textMuted || '#bbb', marginBottom: '5px' }}>AVATAR RENGİ</label>
@@ -270,12 +282,17 @@ const SettingsPanel = ({
                                 <h3>Tema Rengi</h3>
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', marginTop: '10px' }}>
                                     {palettes.map(p => (
-                                        <div
+                                        <button
                                             key={p}
+                                            type="button"
+                                            aria-pressed={theme.palette === p}
                                             onClick={() => setTheme(prev => ({ ...prev, palette: p }))}
                                             style={{
                                                 padding: '15px',
+                                                font: 'inherit',
                                                 background: theme.palette === p ? colors.accent : colors.card,
+                                                // Selected text must stay readable on the accent colour in both themes
+                                                color: theme.palette === p ? '#fff' : (colors?.text || '#fff'),
                                                 border: theme.palette === p ? '2px solid #fff' : '2px solid transparent',
                                                 borderRadius: '8px',
                                                 cursor: 'pointer',
@@ -283,7 +300,7 @@ const SettingsPanel = ({
                                             }}
                                         >
                                             {getPaletteName(p)}
-                                        </div>
+                                        </button>
                                     ))}
                                 </div>
                             </div>
@@ -405,6 +422,15 @@ const SettingsPanel = ({
                                         }}>{opt.label}</button>
                                     ))}
                                 </div>
+                                {isPTTMode && (
+                                    <div style={{ marginTop: '10px', fontSize: '12px', color: !keybinds.ptt ? '#FAA61A' : colors.textMuted }}>
+                                        {!keybinds.ptt
+                                            ? '⚠️ Bas-konuş tuşu atanmadı. Tuş atanana kadar mikrofon ses aktivitesiyle çalışır.'
+                                            : globalPttAvailable
+                                                ? '✅ Tuş, oyun veya başka bir pencere öndeyken de çalışır.'
+                                                : 'ℹ️ Tuş yalnızca SafeZone penceresi öndeyken çalışır.'}
+                                    </div>
+                                )}
                             </div>
 
                             {/* Keybind Rows */}
@@ -451,10 +477,14 @@ const SettingsPanel = ({
             </div>
 
             <div style={{ marginTop: 'auto', padding: '20px', textAlign: 'center', color: '#72767d', fontSize: '12px', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-                SafeZone v1.9.22
+                SafeZone v{__APP_VERSION__}
             </div>
         </div>
     );
 };
+
+// Mount the panel only while it is open: keeps hook order stable and
+// re-reads the user's current profile values every time it opens.
+const SettingsPanel = (props) => (props.show ? <SettingsPanelInner {...props} /> : null);
 
 export default SettingsPanel;

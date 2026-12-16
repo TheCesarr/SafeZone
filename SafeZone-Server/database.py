@@ -229,6 +229,26 @@ MIGRATIONS = [
      );
      """),
 
+    # ── v4/v5: locked (role-restricted) channels
+    # One statement per migration: run_migrations marks a migration as done when
+    # it hits "duplicate column"/"already exists", which would silently skip any
+    # statements after the failing one.
+    (4, "Add is_private flag to channels",
+     """
+     ALTER TABLE channels ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0;
+     """),
+
+    (5, "Add channel_role_access table (roles allowed into private channels)",
+     """
+     CREATE TABLE IF NOT EXISTS channel_role_access (
+         channel_id TEXT NOT NULL,
+         role_id INTEGER NOT NULL,
+         PRIMARY KEY (channel_id, role_id),
+         FOREIGN KEY(channel_id) REFERENCES channels(id) ON DELETE CASCADE,
+         FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE
+     );
+     """),
+
     # ─────────────────────────────────────────────────────────────────────────
     # ADD NEW MIGRATIONS BELOW THIS LINE
     # Format: (version_number, "Short description", "SQL;")

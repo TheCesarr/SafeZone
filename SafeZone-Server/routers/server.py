@@ -1,7 +1,8 @@
 from fastapi import APIRouter, UploadFile, File, Form
 from models import ServerCreate, ServerJoin, RoleCreate
 from database import get_db_connection
-from utils import log_event, check_permission, get_user_permissions, create_audit_log, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, validate_upload, ALLOWED_IMAGE_EXTS
+from state import enforce_room_access, broadcast_lobby_update
+from utils import log_event, check_permission, get_user_permissions, create_audit_log, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, check_channel_access, can_bypass_channel_locks, validate_upload, ALLOWED_IMAGE_EXTS
 import uuid
 import secrets
 import sqlite3
@@ -74,8 +75,20 @@ async def list_user_servers(token: str):
         
         # For each server, get channels
         for s in servers:
-            c.execute("SELECT id, name, type FROM channels WHERE server_id = ?", (s['id'],))
-            s['channels'] = [dict(row) for row in c.fetchall()]
+            c.execute("SELECT id, name, type, is_private FROM channels WHERE server_id = ?", (s['id'],))
+            channels = [dict(row) for row in c.fetchall()]
+            # Locked channels the user can't access are left out entirely
+            bypass = can_bypass_channel_locks(user['id'], s['id'])
+            visible = []
+            for ch in channels:
+                ch['is_private'] = bool(ch['is_private'])
+                if ch['is_private'] and not bypass and not check_channel_access(user['id'], ch['id']):
+                    continue
+                if ch['is_private']:
+                    c.execute("SELECT role_id FROM channel_role_access WHERE channel_id = ?", (ch['id'],))
+                    ch['allowed_role_ids'] = [r['role_id'] for r in c.fetchall()]
+                visible.append(ch)
+            s['channels'] = visible
             
             # Calculate and attach the user's permissions for this server
             s['my_permissions'] = get_user_permissions(user['id'], s['id'])
@@ -388,6 +401,7 @@ async def assign_role(server_id: str, role_id: int, data: dict):
         conn.commit()
         conn.close()
         
+        await broadcast_lobby_update()  # the new role may unlock channels: refresh everyone's list
         return {"status": "success", "message": "Rol atandı."}
     except Exception as e:
         return safe_error(e)
@@ -417,6 +431,7 @@ async def unassign_role(server_id: str, role_id: int, data: dict):
         conn.commit()
         conn.close()
         
+        await enforce_room_access(server_id)  # they may have lost access to a locked channel
         return {"status": "success", "message": "Rol kaldırıldı."}
     except Exception as e:
         return safe_error(e)
@@ -489,6 +504,7 @@ async def delete_role(server_id: str, role_id: int, token: str):
         conn.commit()
         conn.close()
         
+        await enforce_room_access(server_id)  # members of this role may lose locked channels
         return {"status": "success", "message": "Rol silindi."}
     except Exception as e:
         return safe_error(e)
@@ -530,6 +546,7 @@ async def kick_member(server_id: str, data: dict):
         
         log_event("MOD", f"User {target_user_id} kicked from {server_id} by {user['id']}")
         create_audit_log(server_id, user['id'], "KICK", "USER", str(target_user_id), "Member kicked")
+        await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı sunucudan atıldı."}
     except Exception as e:
         return safe_error(e)
@@ -574,6 +591,7 @@ async def ban_member(server_id: str, data: dict):
         
         log_event("MOD", f"User {target_user_id} banned from {server_id} by {user['id']} (reason: {reason})")
         create_audit_log(server_id, user['id'], "BAN", "USER", str(target_user_id), reason or "No reason")
+        await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı yasaklandı."}
     except Exception as e:
         return safe_error(e)

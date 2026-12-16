@@ -12,6 +12,7 @@ import ChatArea from './components/ChatArea';
 import MemberList from './components/MemberList';
 import VoiceRoom from './components/VoiceRoom';
 import FriendsDashboard from './components/FriendsDashboard';
+import ChannelSettingsModal from './components/ChannelSettingsModal';
 import ServerSettings from './components/ServerSettings';
 import SettingsPanel from './components/SettingsPanel';
 import AdminDashboard from './components/AdminDashboard';
@@ -249,8 +250,9 @@ const AppLayout = () => {
                 {/* Header */}
                 <div style={{ padding: '15px', borderBottom: '1px solid rgba(255,255,255,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(22,22,22,0.6)', backdropFilter: 'blur(20px)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span style={{ fontSize: '24px' }}>{lobby.selectedDM ? '@' : (serverData.selectedChannel?.type === 'voice' ? '🔊' : '#')}</span>
-                        <span style={{ fontWeight: 'bold' }}>{lobby.selectedDM ? lobby.selectedDM.username : (serverData.selectedChannel?.name || 'Hoşgeldin')}</span>
+                        {/* '#' only makes sense for a channel; the home/friends view gets its own icon and title */}
+                        <span style={{ fontSize: '24px' }}>{lobby.selectedDM ? '@' : (serverData.selectedChannel ? (serverData.selectedChannel.type === 'voice' ? '🔊' : '#') : (serverData.selectedServer ? '#' : '🏠'))}</span>
+                        <span style={{ fontWeight: 'bold' }}>{lobby.selectedDM ? (lobby.selectedDM.display_name || lobby.selectedDM.username) : (serverData.selectedChannel?.name || (serverData.selectedServer ? 'Kanal seçin' : 'Ana Sayfa'))}</span>
                     </div>
                 </div>
 
@@ -382,10 +384,10 @@ const AppLayout = () => {
             {showCreateServer && (
                 <Modal title="Sunucu Oluştur" onClose={() => { setShowCreateServer(false); setModalInput(''); }} colors={colors}>
                     <p style={{ color: '#aaa', marginBottom: '16px' }}>Yeni sunucunun adı ne olsun?</p>
-                    <input autoFocus type="text" placeholder="Sunucu Adı" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); } } }} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <input autoFocus type="text" placeholder="Sunucu Adı" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
                         <button onClick={() => { setShowCreateServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Oluştur</button>
+                        <button onClick={async () => { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Oluştur</button>
                     </div>
                 </Modal>
             )}
@@ -393,10 +395,10 @@ const AppLayout = () => {
             {showJoinServer && (
                 <Modal title="Sunucuya Katıl" onClose={() => { setShowJoinServer(false); setModalInput(''); }} colors={colors}>
                     <p style={{ color: '#aaa', marginBottom: '16px' }}>Arkadaşının attığı davet kodunu gir.</p>
-                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); } } }} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
                         <button onClick={() => { setShowJoinServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
+                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
                     </div>
                 </Modal>
             )}
@@ -418,7 +420,7 @@ const AppLayout = () => {
             {showAddFriend && (
                 <Modal title="Arkadaş Ekle" onClose={() => { setShowAddFriend(false); setFriendInput(''); }} colors={colors}>
                     <p style={{ color: '#aaa', marginBottom: '16px' }}>Örnek: admin#1234</p>
-                    <input autoFocus type="text" placeholder="username#1234" value={friendInput} onChange={e => setFriendInput(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <input autoFocus type="text" placeholder="username#1234" value={friendInput} onChange={e => setFriendInput(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
                         <button onClick={() => { setShowAddFriend(false); setFriendInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
                         <button onClick={() => { serverData.addFriend(friendInput).then(ok => { if (ok) { setShowAddFriend(false); setFriendInput(''); } }); }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Ekle</button>
@@ -473,11 +475,24 @@ const AppLayout = () => {
                 />
             )}
 
+            {/* Channel settings: rename + lock to roles ("Odayı Düzenle" used to open nothing) */}
+            {editingChannel && (
+                <ChannelSettingsModal
+                    key={editingChannel.id}
+                    channel={editingChannel}
+                    roles={serverData.serverRoles || []}
+                    colors={colors}
+                    onClose={() => setEditingChannel(null)}
+                    onRename={serverData.handleRenameChannel}
+                    onSavePermissions={serverData.handleSetChannelPermissions}
+                />
+            )}
+
             {contextMenu?.channelId && (
                 <ChannelContextMenu
                     contextMenu={contextMenu}
                     onDelete={(id) => { serverData.handleDeleteChannel(id); setContextMenu(null); }}
-                    onEdit={(channelId, channelObj) => { setEditingChannel({ id: channelId, name: channelObj?.name || '' }); setContextMenu(null); }}
+                    onEdit={(channelId, channelObj) => { setEditingChannel(serverData.selectedServer?.channels?.find(c => c.id === channelId) || { id: channelId, name: channelObj?.name || '' }); setContextMenu(null); }}
                     myPermissions={serverData.selectedServer?.my_permissions}
                 />
             )}

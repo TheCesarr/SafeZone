@@ -72,3 +72,30 @@ export const getUrl = (endpoint, protocol = 'http') => {
         return `${_useHttps ? 'https' : 'http'}://${base}${endpoint}`;
     }
 }
+
+// ── ICE servers (STUN + short-lived TURN credentials from our server) ─────────
+// TURN relays voice when two users can't connect directly (strict NAT, mobile
+// data, some home routers). Credentials expire, so they are fetched per session
+// and refreshed shortly before expiry. Falls back to public STUN on any error.
+let _iceCache = null; // { config, expiresAt }
+
+export async function fetchIceServers(token) {
+    const now = Math.floor(Date.now() / 1000);
+    if (_iceCache && (!_iceCache.expiresAt || _iceCache.expiresAt - now > 3600)) {
+        return _iceCache.config;
+    }
+    try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
+        const res = await fetch(getUrl(`/voice/ice-servers?token=${encodeURIComponent(token)}`), { signal: ctrl.signal });
+        clearTimeout(timer);
+        const data = await res.json();
+        if (data.status === 'success' && Array.isArray(data.iceServers)) {
+            _iceCache = { config: { iceServers: data.iceServers }, expiresAt: data.expiresAt || null };
+            return _iceCache.config;
+        }
+    } catch (e) {
+        console.warn('[api] ICE server fetch failed, using public STUN only.', e);
+    }
+    return STUN_SERVERS;
+}

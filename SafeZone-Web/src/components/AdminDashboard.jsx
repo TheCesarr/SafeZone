@@ -299,7 +299,7 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
                     <h1 style={{ fontSize: 18, fontWeight: 'bold', color: '#ed4245', display: 'flex', alignItems: 'center', gap: 10 }}>
                         <span>🛡️</span> SafeZone
                     </h1>
-                    <p style={{ fontSize: 12, color: '#b9bbbe', marginTop: 5 }}>Admin Paneli v2.0</p>
+                    <p style={{ fontSize: 12, color: '#b9bbbe', marginTop: 5 }}>Admin Paneli v{__APP_VERSION__}</p>
                 </div>
 
                 <div style={{ flex: 1, padding: 10 }}>

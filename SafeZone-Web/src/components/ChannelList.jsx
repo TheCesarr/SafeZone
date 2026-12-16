@@ -271,6 +271,9 @@ const ChannelList = ({
                                         >
                                             <span style={{ flexShrink: 0, opacity: isActive || isVoiceActive ? 1 : 0.7 }}>{ch.type === 'voice' ? '🔊' : '#'}</span>
                                             <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '14px', color: hasUnread ? (colors?.text || '#fff') : 'inherit' }}>{ch.name}</span>
+                                            {ch.is_private && (
+                                                <span title="Kilitli kanal: sadece izin verilen roller görebilir" aria-label="Kilitli kanal" style={{ flexShrink: 0, fontSize: '11px', opacity: 0.75 }}>🔒</span>
+                                            )}
                                             {hasUnread && (
                                                 <div style={{ minWidth: '18px', height: '18px', borderRadius: '9px', backgroundColor: '#ED4245', color: '#fff', fontSize: '11px', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 4px', flexShrink: 0 }}>
                                                     {unreadCount > 99 ? '99+' : unreadCount}

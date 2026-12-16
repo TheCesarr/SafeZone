@@ -99,7 +99,10 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                 if (lobbyWs.current) lobbyWs.current.close();
             }
         }
-    }, [authState.token]);
+        // username too: on a restored session the token is known at once but the
+        // user only arrives after /auth/verify, and connectToLobby needs both.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [authState.token, authState.user?.username]);
 
     const handleStatusChange = (newStatus) => {
         if (lobbyWs.current?.readyState === WebSocket.OPEN) {

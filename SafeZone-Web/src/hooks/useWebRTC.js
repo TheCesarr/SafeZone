@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import { getUrl, STUN_SERVERS } from '../utils/api';
+import { getUrl, STUN_SERVERS, fetchIceServers } from '../utils/api';
 import SoundManager from '../utils/SoundManager';
 import toast from '../utils/toast';
 import { NoiseSuppression } from '../audio/NoiseSuppression';
@@ -36,6 +36,29 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     // Voice States Map { [uuid]: { isMuted, isDeafened, isScreenSharing } }
     const [voiceStates, setVoiceStates] = useState({});
 
+    // --- MIC GATE ---
+    // Single rule for whether the local mic is sent: not muted, not deafened, and
+    // (in push-to-talk mode) the PTT key is held. Every place that touches the mic
+    // goes through applyMic so mute/deafen/PTT/device changes can't override each other.
+    const pttEnabled = !!(isPTTMode && keybinds.ptt);
+    const pttEnabledRef = useRef(pttEnabled);
+    pttEnabledRef.current = pttEnabled;
+    const pttHeldRef = useRef(false);
+    const micStateRef = useRef({ isMuted: false, isDeafened: false });
+    const applyMic = (muted, deafened) => {
+        if (!localStream.current) return;
+        const open = !muted && !deafened && (!pttEnabledRef.current || pttHeldRef.current);
+        localStream.current.getAudioTracks().forEach(t => t.enabled = open);
+    };
+    const setPttHeld = (held) => {
+        pttHeldRef.current = held;
+        applyMic(micStateRef.current.isMuted, micStateRef.current.isDeafened);
+    };
+    const [isGlobalPtt, setIsGlobalPtt] = useState(false);
+
+    // STUN + TURN config for new peer connections (filled when joining voice)
+    const iceConfigRef = useRef(STUN_SERVERS);
+
     // Helper: Send Signal via WebSocket
     const sendSignal = (data) => {
         if (roomWs.current?.readyState === WebSocket.OPEN) {
@@ -49,6 +72,13 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         const msg = JSON.parse(event.data);
         const myId = authState.user?.username || uuid.current;
         if (msg.target && msg.target !== myId) return;
+
+        // Server removed our access (channel locked, role removed, kicked/banned)
+        if (msg.type === 'access_revoked') {
+            toast.error('Bu kanala erişimin kaldırıldı.');
+            disconnectVoice();
+            return;
+        }
 
         if (msg.type === 'user_list') {
             setConnectedUsers(msg.users);
@@ -145,6 +175,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
     const startVoiceMedia = async (channel) => {
         try {
+            // Get TURN credentials before any peer connection is created
+            if (authState.token) iceConfigRef.current = await fetchIceServers(authState.token);
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     deviceId: selectedInputId && selectedInputId !== 'default' ? { exact: selectedInputId } : undefined,
@@ -157,7 +189,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             localStream.current = stream;
             setActiveVoiceChannel(channel);
 
-            stream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+            applyMic(isMuted, isDeafened);
 
             if (isNoiseCancelled) {
                 try {
@@ -233,7 +265,9 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
     // --- WebRTC PEER HANDLING ---
     const createPC = (targetUuid) => {
-        const pc = new RTCPeerConnection(STUN_SERVERS);
+        const pc = new RTCPeerConnection(iceConfigRef.current);
+        // Long sessions: refresh TURN credentials in the background for later peers
+        if (authState.token) fetchIceServers(authState.token).then(cfg => { iceConfigRef.current = cfg; });
 
         // Add Local MIC
         if (localStream.current) {
@@ -406,7 +440,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 video: false
             }).then(stream => {
                 localStream.current = stream;
-                stream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+                applyMic(isMuted, isDeafened);
 
                 // Replace tracks in PeerConnections
                 Object.values(peerConnections.current).forEach(pc => {
@@ -497,9 +531,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         const newMuted = !isMuted;
         setIsMuted(newMuted);
         SoundManager.playMute(newMuted);
-        if (localStream.current) {
-            localStream.current.getAudioTracks().forEach(t => t.enabled = !newMuted);
-        }
+        applyMic(newMuted, isDeafened);
         const myId = authState.user?.username || uuid.current;
         setVoiceStates(prev => ({
             ...prev,
@@ -519,9 +551,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             }
         });
 
-        if (localStream.current) {
-            localStream.current.getAudioTracks().forEach(track => track.enabled = newDeafened ? false : !isMuted);
-        }
+        applyMic(isMuted, newDeafened);
         const myId = authState.user?.username || uuid.current;
         setVoiceStates(prev => ({
             ...prev,
@@ -641,6 +671,44 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     }
 
     // --- PTT + GLOBAL HOTKEYS ---
+    micStateRef.current = { isMuted, isDeafened };
+
+    // Entering a voice channel or switching PTT on/off: in PTT mode the mic starts
+    // closed and only opens while the key is held.
+    useEffect(() => {
+        pttHeldRef.current = false;
+        applyMic(micStateRef.current.isMuted, micStateRef.current.isDeafened);
+    }, [activeVoiceChannel, pttEnabled]);
+
+    // System-wide PTT (Electron + uiohook): works while a game is in front.
+    useEffect(() => {
+        const api = window.SAFEZONE_API;
+        if (!activeVoiceChannel || !pttEnabled || !api?.setGlobalPttKey) {
+            setIsGlobalPtt(false);
+            return;
+        }
+        let cancelled = false;
+        api.setGlobalPttKey(keybinds.ptt).then(ok => { if (!cancelled) setIsGlobalPtt(!!ok); });
+        const offDown = api.onPttDown(() => {
+            // Typing in our own chat box (e.g. PTT on Space) must not open the mic
+            if (document.hasFocus()) {
+                const tag = document.activeElement?.tagName;
+                if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+            }
+            setPttHeld(true);
+        });
+        const offUp = api.onPttUp(() => setPttHeld(false));
+        return () => {
+            cancelled = true;
+            offDown();
+            offUp();
+            api.setGlobalPttKey(null);
+            setIsGlobalPtt(false);
+            setPttHeld(false);
+        };
+    }, [activeVoiceChannel, pttEnabled, keybinds.ptt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // In-window shortcuts. PTT is handled here only when the global hook isn't active.
     useEffect(() => {
         if (!activeVoiceChannel) return;
 
@@ -650,11 +718,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
             // PTT: hold to talk
-            if (isPTTMode && keybinds.ptt && e.code === keybinds.ptt) {
-                if (e.repeat) return;
-                if (localStream.current) {
-                    localStream.current.getAudioTracks().forEach(t => t.enabled = true);
-                }
+            if (pttEnabled && e.code === keybinds.ptt) {
+                if (!e.repeat && !isGlobalPtt) setPttHeld(true);
                 return;
             }
 
@@ -671,21 +736,24 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         };
 
         const handleKeyUp = (e) => {
-            // PTT release: mute again
-            if (isPTTMode && keybinds.ptt && e.code === keybinds.ptt) {
-                if (localStream.current) {
-                    localStream.current.getAudioTracks().forEach(t => t.enabled = false);
-                }
-            }
+            if (pttEnabled && !isGlobalPtt && e.code === keybinds.ptt) setPttHeld(false);
+        };
+
+        // Without the global hook, a key held while switching windows never sends
+        // keyup: close the mic when the window loses focus so it can't stay open.
+        const handleBlur = () => {
+            if (pttEnabled && !isGlobalPtt) setPttHeld(false);
         };
 
         window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('keyup', handleKeyUp);
+        window.addEventListener('blur', handleBlur);
         return () => {
             window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('keyup', handleKeyUp);
+            window.removeEventListener('blur', handleBlur);
         };
-    }, [activeVoiceChannel, isPTTMode, keybinds, isMuted, isDeafened]);
+    }, [activeVoiceChannel, pttEnabled, isGlobalPtt, keybinds, isMuted, isDeafened]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
     return {
@@ -697,6 +765,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         isDeafened,
         isScreenSharing,
         isPTTMode,
+        isGlobalPtt,
         remoteStreams,      // Microphone Streams { [userId]: MediaStream }
         remoteScreenStreams,// Screen Streams
         setConnectedUsers,

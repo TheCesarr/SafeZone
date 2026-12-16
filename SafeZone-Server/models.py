@@ -13,9 +13,6 @@ class UserLogin(BaseModel):
     email: str
     password: str
 
-class AdminLogin(BaseModel):
-    secret: str
-    
 class UserReset(BaseModel):
     email: str
     recovery_pin: str
@@ -45,6 +42,12 @@ class ChannelRename(BaseModel):
 class ChannelDelete(BaseModel):
     token: str
     channel_id: str
+
+class ChannelPermissions(BaseModel):
+    token: str
+    channel_id: str
+    is_private: bool
+    role_ids: list[int] = []  # roles allowed into the channel when it is private
 
 # --- ROLES ---
 class RoleCreate(BaseModel):

@@ -26,7 +26,12 @@ function onBuffered(channel, cb) {
 // Expose API to renderer
 window.SAFEZONE_API = {
     getBuildType: () => ipcRenderer.invoke('get-build-type'),
-    getAdminSecret: () => ipcRenderer.invoke('get-admin-secret'),
+    // Global push-to-talk (system-wide key hook in the main process).
+    // setGlobalPttKey resolves to true when the key is watched globally.
+    isGlobalPttAvailable: () => ipcRenderer.invoke('ptt-is-available'),
+    setGlobalPttKey: (code) => ipcRenderer.invoke('ptt-set-key', code || null),
+    onPttDown: (cb) => { const h = () => cb(); ipcRenderer.on('ptt-down', h); return () => ipcRenderer.removeListener('ptt-down', h); },
+    onPttUp: (cb) => { const h = () => cb(); ipcRenderer.on('ptt-up', h); return () => ipcRenderer.removeListener('ptt-up', h); },
     notify: (title, body) => ipcRenderer.send('notify', { title, body }),
     // Screen Share: get list of screens/windows with thumbnails
     getSources: () => ipcRenderer.invoke('get-sources'),
