@@ -1,15 +1,8 @@
 import React, { useState } from 'react';
 import { getUrl } from '../utils/api';
-import { PERMISSIONS, hasPermission } from '../utils/permissions';
+import { AudioWaveform, Check, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Signal, SignalHigh, SignalLow, SignalMedium } from 'lucide-react';
 
-const IconMic = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>;
-const IconMicOff = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>;
-const IconHeadphones = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>;
-const IconHeadphonesOff = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>; // Simplistic Cross
-const IconScreen = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>;
-const IconNoise = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2v20M2 12h20M12 12m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0"></path><path d="M4.93 4.93l14.14 14.14"></path></svg>; // Abstract noise
-const IconDisconnect = () => <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>;
-
+const ICON = { size: 20, 'aria-hidden': true };
 const UserFooter = ({
     authState,
     activeVoiceChannel,
@@ -28,7 +21,7 @@ const UserFooter = ({
     stopScreenShare,
     onStatusChange,
     colors,
-    myPermissions // Incoming server permissions
+    onOpenVoiceChannel = null // opens the connected voice channel (same server only)
 }) => {
     const [showStatusMenu, setShowStatusMenu] = useState(false);
     const [customStatusInput, setCustomStatusInput] = useState(authState?.user?.custom_status || '');
@@ -37,15 +30,8 @@ const UserFooter = ({
 
     const currentStatus = authState.user.status || 'online';
 
-    const getStatusColor = (status) => {
-        switch (status) {
-            case 'online': return '#3BA55C'; // Green
-            case 'idle': return '#FAA61A';   // Yellow
-            case 'dnd': return '#ED4245';    // Red
-            case 'invisible': return '#747F8D'; // Grey
-            default: return '#3BA55C';
-        }
-    };
+    const STATUS_COLORS = { online: colors.success, idle: colors.warning, dnd: colors.error, invisible: '#80848e' };
+    const getStatusColor = (status) => STATUS_COLORS[status] || colors.success;
 
     const handleStatusClick = async (status) => {
         // Optimistic UI update via WS
@@ -83,31 +69,42 @@ const UserFooter = ({
         } catch (e) { console.error("Custom status update error", e); }
     };
 
-    const bgColor = colors?.sidebar || '#131416';
-    const textColor = colors?.text || '#fff';
-    const mutedColor = colors?.textMuted || '#b9bbbe';
-    const borderColor = colors?.border || 'rgba(255,255,255,0.1)';
+    const bgColor = colors.panel;
+    const textColor = colors.text;
+    const mutedColor = colors.textSecondary;
+    const borderColor = colors.divider;
+    // Square icon button used for mic / headphones / voice controls
+    const iconBtn = (active, danger) => ({
+        background: active ? colors.cardHover : 'transparent',
+        border: 'none',
+        color: danger ? colors.error : mutedColor,
+        width: '32px',
+        height: '32px',
+        borderRadius: '4px',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        cursor: 'pointer',
+        padding: 0,
+    });
 
     // Permission Checks are now handled by the canSpeak prop passed from useWebRTC
     
 
     return (
-        <div style={{ padding: '12px', backgroundColor: bgColor, borderTop: `1px solid ${borderColor}`, position: 'relative', transition: 'background-color 0.3s' }}>
+        <div style={{ padding: '0 8px', backgroundColor: bgColor, position: 'relative', flexShrink: 0 }}>
 
             {/* Status Menu Popover */}
             {showStatusMenu && (
-                <div className="glass-panel" style={{
+                <div role="menu" aria-label="Durum" style={{
                     position: 'absolute',
-                    bottom: '70px',
-                    left: '10px',
-                    padding: '8px',
+                    bottom: '60px',
+                    left: '8px',
+                    padding: '6px',
                     zIndex: 1000,
-                    width: '220px',
+                    width: '240px',
                     borderRadius: '8px',
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+                    boxShadow: '0 8px 16px rgba(0,0,0,0.24)',
                     border: `1px solid ${borderColor}`,
-                    backgroundColor: colors?.card || '#2a2a2a', // Use card color for popover
-                    backdropFilter: 'blur(10px)'
+                    backgroundColor: colors.mode === 'dark' ? '#111214' : colors.card,
                 }}>
                     <div style={{ padding: '8px', color: mutedColor, fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase' }}>Durum Ayarla</div>
 
@@ -119,25 +116,28 @@ const UserFooter = ({
                                 value={customStatusInput}
                                 onChange={e => setCustomStatusInput(e.target.value)}
                                 onKeyDown={e => e.key === 'Enter' && handleCustomStatusSave()}
-                                style={{ flex: 1, padding: '6px', background: 'rgba(0,0,0,0.2)', border: 'none', borderRadius: '4px', color: textColor, fontSize: '12px' }}
+                                style={{ flex: 1, padding: '6px 8px', background: colors.rail, border: '1px solid transparent', borderRadius: '4px', color: textColor, fontSize: '13px' }}
                             />
-                            <button onClick={handleCustomStatusSave} style={{ background: '#5865F2', color: 'white', border: 'none', borderRadius: '4px', padding: '0 8px', cursor: 'pointer', fontSize: '12px' }}>✓</button>
+                            <button onClick={handleCustomStatusSave} aria-label="Durumu kaydet" title="Kaydet" style={{ background: colors.accent, color: 'white', border: 'none', borderRadius: '4px', padding: '0 8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }}><Check size={16} aria-hidden="true" /></button>
                         </div>
                     </div>
 
                     {[
-                        { id: 'online', label: 'Çevrimiçi', color: '#3BA55C' },
-                        { id: 'idle', label: 'Boşta', color: '#FAA61A' },
-                        { id: 'dnd', label: 'Rahatsız Etmeyin', color: '#ED4245' },
-                        { id: 'invisible', label: 'Görünmez', color: '#747F8D' },
+                        { id: 'online', label: 'Çevrimiçi', color: STATUS_COLORS.online },
+                        { id: 'idle', label: 'Boşta', color: STATUS_COLORS.idle },
+                        { id: 'dnd', label: 'Rahatsız Etmeyin', color: STATUS_COLORS.dnd },
+                        { id: 'invisible', label: 'Görünmez', color: STATUS_COLORS.invisible },
                     ].map(status => (
                         <div
                             key={status.id}
                             onClick={() => handleStatusClick(status.id)}
-                            className="interactive-button"
-                            style={{ padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '12px', color: textColor, borderRadius: '4px' }}
+                            role="menuitemradio"
+                            aria-checked={currentStatus === status.id}
+                            style={{ padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '12px', color: textColor, borderRadius: '4px', cursor: 'pointer' }}
+                            onMouseEnter={e => { e.currentTarget.style.background = colors.accent; e.currentTarget.style.color = '#fff'; }}
+                            onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = textColor; }}
                         >
-                            <div style={{ width: '12px', height: '12px', borderRadius: '50%', backgroundColor: status.color, boxShadow: `0 0 8px ${status.color}40` }}></div>
+                            <div style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: status.color }}></div>
                             <span style={{ fontSize: '13px' }}>{status.label}</span>
                         </div>
                     ))}
@@ -146,156 +146,138 @@ const UserFooter = ({
 
             {showStatusMenu && <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', zIndex: 999 }} onClick={() => setShowStatusMenu(false)}></div>}
 
-            {/* 1. Voice Connection Status Panel */}
-            {activeVoiceChannel && (
-                <div className="animate-fade-in" style={{ marginBottom: '12px', padding: '10px', borderRadius: '8px', backgroundColor: 'rgba(52, 199, 89, 0.1)', border: '1px solid rgba(52, 199, 89, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ overflow: 'hidden' }}>
-                        <div style={{ color: '#34C759', fontSize: '11px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span className="animate-pulse">●</span> SES BAĞLI
+            {/* 1. Voice connection bar */}
+            {activeVoiceChannel && (() => {
+                const SignalIcon = ping === null ? Signal : ping < 80 ? SignalHigh : ping < 150 ? SignalMedium : SignalLow;
+                const signalColor = ping === null ? colors.success : ping < 80 ? colors.success : ping < 150 ? colors.warning : colors.error;
+                const shareDisabled = !canSpeak;
+                return (
+                    <div className="animate-fade-in" style={{ padding: '8px 0', borderBottom: `1px solid ${borderColor}` }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span title={ping !== null ? `Gecikme: ${ping} ms` : 'Bağlı'} aria-label={ping !== null ? `Gecikme ${ping} milisaniye` : 'Bağlı'} style={{ display: 'flex', color: signalColor, flexShrink: 0, paddingLeft: '2px' }}>
+                                <SignalIcon size={20} aria-hidden="true" />
+                            </span>
+                            <div style={{ overflow: 'hidden', minWidth: 0, flex: 1, lineHeight: 1.25 }}>
+                                <div style={{ color: signalColor, fontSize: '14px', fontWeight: 600 }}>Ses Bağlandı</div>
+                                {onOpenVoiceChannel ? (
+                                    <button
+                                        type="button"
+                                        onClick={onOpenVoiceChannel}
+                                        title="Ses kanalına git"
+                                        className="sz-voice-channel-link"
+                                        style={{ display: 'block', maxWidth: '100%', padding: 0, border: 'none', background: 'none', font: 'inherit', fontSize: '12px', color: mutedColor, cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}
+                                    >{activeVoiceChannel.name}{selectedServer?.name ? ` / ${selectedServer.name}` : ''}</button>
+                                ) : (
+                                    <div style={{ fontSize: '12px', color: mutedColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{activeVoiceChannel.name}</div>
+                                )}
+                            </div>
+                            <button onClick={onDisconnect} className="interactive-icon" title="Bağlantıyı Kes" aria-label="Bağlantıyı Kes" style={iconBtn(false, true)}>
+                                <PhoneOff {...ICON} />
+                            </button>
                         </div>
-                        <div style={{ fontSize: '12px', color: textColor, fontWeight: '500', marginTop: '2px' }}>{activeVoiceChannel.name}</div>
-                        <div style={{ fontSize: '10px', color: mutedColor }}>{selectedServer?.name}</div>
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (shareDisabled) return;
+                                    if (isScreenSharing) stopScreenShare(); else onScreenShare();
+                                }}
+                                disabled={shareDisabled}
+                                className={`sz-voice-wide-btn${isScreenSharing ? ' is-danger' : ''}`}
+                                title={shareDisabled ? 'Yayın yetkin yok' : (isScreenSharing ? 'Paylaşımı durdur' : 'Ekranını paylaş')}
+                                aria-pressed={isScreenSharing}
+                            >
+                                {isScreenSharing ? <ScreenShareOff size={18} aria-hidden="true" /> : <ScreenShare size={18} aria-hidden="true" />}
+                                {isScreenSharing ? 'Durdur' : 'Ekran'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onToggleNoiseCancellation}
+                                className={`sz-voice-wide-btn${isNoiseCancelled ? ' is-on' : ''}`}
+                                title={isNoiseCancelled ? 'Gürültü engelleme açık' : 'Gürültü engelleme kapalı'}
+                                aria-pressed={isNoiseCancelled}
+                            >
+                                <AudioWaveform size={18} aria-hidden="true" />
+                                Gürültü
+                            </button>
+                        </div>
                     </div>
-                    <button onClick={onDisconnect} className="interactive-button" title="Bağlantıyı Kes" style={{ background: 'transparent', border: 'none', color: '#ed4245', padding: '8px' }}>
-                        <IconDisconnect />
-                    </button>
-                </div>
-            )}
+                );
+            })()}
 
             {/* 2. User Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                {/* Avatar with Status Indicator */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', height: '52px' }}>
+                {/* Avatar + name: opens the status menu */}
                 <div
                     onClick={() => setShowStatusMenu(!showStatusMenu)}
-                    className="interactive-button"
-                    style={{ position: 'relative', borderRadius: '50%', padding: 0 }}
+                    role="button"
+                    tabIndex={0}
+                    aria-haspopup="menu"
+                    aria-expanded={showStatusMenu}
+                    aria-label="Durumunu değiştir"
+                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setShowStatusMenu(v => !v); } }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0, padding: '4px 4px 4px 2px', marginLeft: '-2px', borderRadius: '4px', cursor: 'pointer' }}
+                    onMouseEnter={e => e.currentTarget.style.background = colors.cardHover}
+                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                 >
-                    <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: '#36393f', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', overflow: 'hidden', boxShadow: '0 2px 5px rgba(0,0,0,0.2)' }}>
+                <div style={{ position: 'relative', flexShrink: 0 }}>
+                    <div style={{ width: '32px', height: '32px', borderRadius: '50%', backgroundColor: authState.user.avatar_color || colors.accent, color: '#fff', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', overflow: 'hidden' }}>
                         {authState.user.avatar_url ? (
                             <img src={`${getUrl(authState.user.avatar_url)}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
-                            authState.user.username.slice(0, 2).toUpperCase()
+                            (authState.user.display_name || authState.user.username).slice(0, 2).toUpperCase()
                         )}
                     </div>
                     <div style={{
                         position: 'absolute',
-                        bottom: 0,
-                        right: 0,
+                        bottom: -2,
+                        right: -2,
                         width: '14px',
                         height: '14px',
+                        boxSizing: 'border-box',
                         borderRadius: '50%',
                         backgroundColor: getStatusColor(currentStatus),
                         border: `3px solid ${bgColor}`, // Match footer bg
-                        boxShadow: '0 0 0 1px rgba(0,0,0,0.1)'
                     }}></div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, paddingRight: '10px', overflow: 'hidden' }}>
-                    <span style={{ fontSize: '14px', fontWeight: '600', color: textColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{authState.user.display_name || authState.user.username}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ fontSize: '11px', color: mutedColor, flexShrink: 0 }}>#{authState.user.discriminator || '0001'}</span>
-                        {ping !== null && (
-                            <span style={{
-                                fontSize: '10px',
-                                fontWeight: '600',
-                                color: ping < 80 ? '#3BA55C' : ping < 150 ? '#FAA61A' : '#ED4245',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '2px',
-                            }}>
-                                <span style={{ fontSize: '8px' }}>●</span> {ping}ms
-                            </span>
-                        )}
-                    </div>
+                <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, overflow: 'hidden', lineHeight: 1.25 }}>
+                    <span style={{ fontSize: '14px', fontWeight: 600, color: textColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{authState.user.display_name || authState.user.username}</span>
+                    {/* Custom status if set, otherwise the tag; latency lives in the voice bar */}
+                    <span style={{ fontSize: '12px', color: mutedColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={authState.user.custom_status || undefined}>
+                        {authState.user.custom_status || `#${authState.user.discriminator || '0001'}`}
+                    </span>
+                </div>
                 </div>
 
-                <div style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
+                <div style={{ display: 'flex', gap: '0', flexShrink: 0 }}>
                     {/* Microphone */}
                     <button
                         onClick={() => {
                             if (canSpeak) onToggleMute();
                         }}
-                        className="interactive-button"
+                        className="interactive-icon"
                         title={!canSpeak ? 'Konuşma Yetkiniz Yok' : (isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: !canSpeak ? '#72767d' : (isMuted ? '#ed4245' : mutedColor),
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            position: 'relative',
-                            cursor: canSpeak ? 'pointer' : 'not-allowed'
-                        }}
+                        aria-label={isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
+                        aria-pressed={isMuted}
+                        style={{ ...iconBtn(false, isMuted || !canSpeak), cursor: canSpeak ? 'pointer' : 'not-allowed' }}
                     >
-                        {(isMuted || !canSpeak) && <div style={{ position: 'absolute', width: '100%', height: '2px', background: '#ed4245', transform: 'rotate(45deg)', opacity: 0.8 }}></div>}
-                        {(isMuted || !canSpeak) ? <IconMicOff /> : <IconMic />}
+                        {(isMuted || !canSpeak) ? <MicOff {...ICON} /> : <Mic {...ICON} />}
                     </button>
 
                     {/* Headphones */}
                     <button
                         onClick={onToggleDeafen}
-                        className="interactive-button"
+                        className="interactive-icon"
                         title={isDeafened ? 'Sesi Aç' : 'Sesi Kapat'}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: isDeafened ? '#ed4245' : mutedColor,
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            position: 'relative'
-                        }}
+                        aria-label={isDeafened ? 'Sesi Aç' : 'Sesi Kapat'}
+                        aria-pressed={isDeafened}
+                        style={iconBtn(false, isDeafened)}
                     >
-                        {isDeafened && <div style={{ position: 'absolute', width: '100%', height: '2px', background: '#ed4245', transform: 'rotate(45deg)', opacity: 0.8 }}></div>}
-                        {isDeafened ? <IconHeadphonesOff /> : <IconHeadphones />}
+                        {isDeafened ? <HeadphoneOff {...ICON} /> : <Headphones {...ICON} />}
                     </button>
 
-                    {/* Settings */}
-                    <button
-                        onClick={onToggleNoiseCancellation}
-                        className="interactive-button"
-                        title={isNoiseCancelled ? 'AI Gürültü Engelleme: AÇIK (RNNoise)' : 'AI Gürültü Engelleme: KAPALI'}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: isNoiseCancelled ? '#3BA55C' : mutedColor,
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            position: 'relative',
-                            ...(isNoiseCancelled ? {
-                                animation: 'noisePulse 2s ease-in-out infinite',
-                            } : {})
-                        }}
-                    >
-                        <IconNoise />
-                    </button>
-
-                    {/* Screen Share (Only when active) */}
-                    <button
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            if (!canSpeak) return;
-                            if (isScreenSharing) {
-                                stopScreenShare();
-                            } else {
-                                onScreenShare();
-                            }
-                        }}
-                        disabled={!activeVoiceChannel || !canSpeak}
-                        className="interactive-button"
-                        title={!canSpeak ? 'Yayın Yetkiniz Yok' : (isScreenSharing ? "Paylaşımı Durdur" : "Ekran Paylaş")}
-                        style={{
-                            background: 'transparent',
-                            border: 'none',
-                            color: !canSpeak ? '#72767d' : (isScreenSharing ? '#ed4245' : (activeVoiceChannel ? mutedColor : (colors?.textMuted || '#4f545c'))),
-                            padding: '8px',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            cursor: (activeVoiceChannel && canSpeak) ? 'pointer' : 'not-allowed',
-                            position: 'relative'
-                        }}
-                    >
-                        {isScreenSharing && <div style={{ position: 'absolute', width: '100%', height: '2px', background: '#ed4245', transform: 'rotate(45deg)', opacity: 0.8 }}></div>}
-                        <IconScreen />
-                    </button>
                 </div>
             </div>
         </div>

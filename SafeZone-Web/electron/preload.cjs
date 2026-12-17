@@ -26,8 +26,19 @@ function onBuffered(channel, cb) {
 // Expose API to renderer
 window.SAFEZONE_API = {
     getBuildType: () => ipcRenderer.invoke('get-build-type'),
-    getAdminSecret: () => ipcRenderer.invoke('get-admin-secret'),
-    notify: (title, body) => ipcRenderer.send('notify', { title, body }),
+    // Global push-to-talk (system-wide key hook in the main process).
+    // setGlobalPttKey resolves to true when the key is watched globally.
+    isGlobalPttAvailable: () => ipcRenderer.invoke('ptt-is-available'),
+    setGlobalPttKey: (code) => ipcRenderer.invoke('ptt-set-key', code || null),
+    onPttDown: (cb) => { const h = () => cb(); ipcRenderer.on('ptt-down', h); return () => ipcRenderer.removeListener('ptt-down', h); },
+    onPttUp: (cb) => { const h = () => cb(); ipcRenderer.on('ptt-up', h); return () => ipcRenderer.removeListener('ptt-up', h); },
+    notify: (title, body, target) => ipcRenderer.send('notify', { title, body, target }),
+    // Called with { serverId, channelId } or { dm: username } when a notification is clicked
+    onNotificationClick: (cb) => {
+        const handler = (_e, target) => cb(target);
+        ipcRenderer.on('notification-click', handler);
+        return () => ipcRenderer.removeListener('notification-click', handler);
+    },
     // Screen Share: get list of screens/windows with thumbnails
     getSources: () => ipcRenderer.invoke('get-sources'),
     // Dynamic server config — reads from server-config.json via main process (no rebuild needed)

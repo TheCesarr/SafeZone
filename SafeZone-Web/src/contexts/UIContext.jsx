@@ -1,8 +1,9 @@
 import { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { useToast } from '../hooks/useToast';
 import { useUnread } from '../hooks/useUnread';
+import { useAuthContext } from './AuthContext';
 import { useKeybinds } from '../hooks/useKeybinds';
-import { getTheme } from '../utils/themes';
+import { getTheme, DEFAULT_PALETTE } from '../utils/themes';
 
 const UIContext = createContext(null);
 
@@ -10,8 +11,9 @@ export const UIProvider = ({ children }) => {
     // Toast
     const { toasts, showToast, removeToast } = useToast();
 
-    // Unread tracking
-    const unread = useUnread();
+    // Unread tracking (starting state comes from the server once logged in)
+    const { authState } = useAuthContext();
+    const unread = useUnread(authState?.token);
 
     // Keybinds
     const { keybinds, setKeybind, clearKeybind, isPTTMode, setIsPTTMode, getFriendlyName } = useKeybinds();
@@ -19,13 +21,35 @@ export const UIProvider = ({ children }) => {
     // Theme
     const [theme, setTheme] = useState(() => {
         const saved = localStorage.getItem('safezone_theme');
-        if (saved) { try { return JSON.parse(saved); } catch (e) { } }
-        return { palette: 'midnight', mode: 'dark' };
+        if (saved) {
+            try {
+                const t = JSON.parse(saved);
+                // v2: the new neutral palette became the default. Move everyone to it once
+                // (the old palettes stay selectable under Ayarlar > Görünüm).
+                if (!t.v) return { palette: DEFAULT_PALETTE, mode: t.mode || 'dark', v: 2 };
+                return t;
+            } catch { /* corrupt value: fall through to the default */ }
+        }
+        return { palette: DEFAULT_PALETTE, mode: 'dark', v: 2 };
     });
 
     const colors = useMemo(() => getTheme(theme.palette, theme.mode), [theme]);
 
+    // Remember the choice (it used to be lost on every restart)
     useEffect(() => {
+        localStorage.setItem('safezone_theme', JSON.stringify({ ...theme, v: 2 }));
+    }, [theme]);
+
+    // Theme colours as CSS variables, so index.css classes follow the theme too
+    useEffect(() => {
+        const root = document.documentElement.style;
+        for (const key of ['rail', 'sidebar', 'panel', 'background', 'card', 'cardHover', 'active', 'input',
+            'accent', 'accentHover', 'text', 'textSecondary', 'textMuted', 'border', 'divider', 'success', 'error', 'warning']) {
+            root.setProperty(`--sz-${key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}`, colors[key]);
+        }
+        // Floating surfaces (menus, tooltips, popovers) sit darkest in dark mode, white in light mode
+        root.setProperty('--sz-floating', colors.mode === 'dark' ? '#111214' : '#ffffff');
+        document.documentElement.style.colorScheme = colors.mode;
         document.body.style.backgroundColor = colors.background;
         document.body.style.color = colors.text;
     }, [colors]);

@@ -14,6 +14,14 @@ export const useServerData = (authState) => {
     const [selectedServer, setSelectedServer] = useState(null);
     const [selectedChannel, setSelectedChannel] = useState(null);
 
+    // fetchServers is also called from the lobby WebSocket handler, which keeps the
+    // function from the render it was created in. Read the current selection from
+    // refs so live updates (new/locked channels) reach the server that is open now.
+    const selectedServerRef = useRef(selectedServer);
+    selectedServerRef.current = selectedServer;
+    const selectedChannelRef = useRef(selectedChannel);
+    selectedChannelRef.current = selectedChannel;
+
     // Helpers
     const fetchServers = async () => {
         if (!authState.token) return;
@@ -26,12 +34,23 @@ export const useServerData = (authState) => {
             if (data.status === 'success') {
                 setMyServers(data.servers);
                 // If currently selected server exists in new list, update it (for channels)
-                if (selectedServer) {
-                    const updated = data.servers.find(s => s.id === selectedServer.id);
-                    if (updated) setSelectedServer(updated);
+                const current = selectedServerRef.current;
+                if (current) {
+                    const updated = data.servers.find(s => s.id === current.id);
+                    if (updated) {
+                        setSelectedServer(updated);
+                        // The open channel may have been locked for us (or deleted): fall back to the first text channel
+                        const openChannel = selectedChannelRef.current;
+                        if (openChannel && !updated.channels.some(c => c.id === openChannel.id)) {
+                            toast.info('Bu kanala artık erişimin yok.');
+                            setSelectedChannel(updated.channels.find(c => c.type === 'text') || null);
+                        }
+                    }
                 }
+                return data.servers;
             }
         } catch (e) { console.error(e); }
+        return null;
     }
 
     const fetchMembers = async (serverId) => {
@@ -98,7 +117,10 @@ export const useServerData = (authState) => {
             });
             const data = await res.json();
             if (data.status === 'success') {
-                await fetchServers();
+                // Open the new/joined server right away instead of leaving the user on the empty screen
+                const servers = await fetchServers();
+                const target = servers?.find(s => s.id === data.server_id);
+                if (target) selectServer(target);
                 return true;
             } else {
                 toast.error(data.message);
@@ -119,7 +141,10 @@ export const useServerData = (authState) => {
             });
             const data = await res.json();
             if (data.status === 'success') {
-                await fetchServers();
+                // Open the new/joined server right away instead of leaving the user on the empty screen
+                const servers = await fetchServers();
+                const target = servers?.find(s => s.id === data.server_id);
+                if (target) selectServer(target);
                 return true;
             } else {
                 toast.error(data.message);
@@ -310,7 +335,29 @@ export const useServerData = (authState) => {
         }
     };
 
-    const handleRenameChannel = async (channelId, newName) => {
+    const handleSetChannelPermissions = async (channelId, isPrivate, roleIds) => {
+        try {
+            const res = await fetch(getUrl('/channel/permissions'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: authState.token, channel_id: channelId, is_private: isPrivate, role_ids: roleIds })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                toast.success(isPrivate ? 'Kanal kilitlendi.' : 'Kanal herkese açıldı.');
+                await fetchServers();
+                return true;
+            }
+            toast.error(data.message || 'Kaydedilemedi.');
+            return false;
+        } catch (e) {
+            console.error(e);
+            toast.error('Kaydedilemedi.');
+            return false;
+        }
+    };
+
+    const handleRenameChannel = async (channelId, newName, topic) => {
         if (!newName || newName.trim() === '') return false;
         try {
             const res = await fetch(getUrl('/channel/rename'), {
@@ -319,13 +366,14 @@ export const useServerData = (authState) => {
                 body: JSON.stringify({
                     token: authState.token,
                     channel_id: channelId,
-                    new_name: newName.trim()
+                    new_name: newName.trim(),
+                    ...(topic !== undefined ? { topic } : {})
                 })
             });
             const data = await res.json();
             if (data.status === 'success') {
                 if (selectedChannel?.id === channelId) {
-                    setSelectedChannel(prev => ({ ...prev, name: newName.trim() }));
+                    setSelectedChannel(prev => ({ ...prev, name: newName.trim(), ...(topic !== undefined ? { topic } : {}) }));
                 }
                 fetchServers();
                 return true;
@@ -361,6 +409,19 @@ export const useServerData = (authState) => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token: authState.token, friend_id: friendId })
             });
+            fetchFriends();
+        } catch (e) { console.error(e); }
+    }
+
+    const cancelFriendRequest = async (username) => {
+        try {
+            const res = await fetch(getUrl('/friends/cancel'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: authState.token, username })
+            });
+            const data = await res.json();
+            if (data.status === 'success') toast.success('İstek geri çekildi.');
             fetchFriends();
         } catch (e) { console.error(e); }
     }
@@ -424,10 +485,12 @@ export const useServerData = (authState) => {
         handleCreateChannel,
         handleDeleteChannel,
         handleRenameChannel,
+        handleSetChannelPermissions,
 
         addFriend,
         removeFriend,
         respondFriendRequest,
+        cancelFriendRequest,
         blockUser,
         kickMember,
         banMember,

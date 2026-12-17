@@ -8,7 +8,7 @@ import os
 import datetime
 
 # Routers
-from routers import auth, server, channel, friends, chat, user, admin
+from routers import auth, server, channel, friends, chat, user, admin, voice
 
 # App Init
 app = FastAPI(title="SafeZone Backend", version="1.0.3")
@@ -24,7 +24,10 @@ ALLOWED_ORIGINS = (
     [o.strip() for o in _raw_origins.split(",") if o.strip()]
     if _raw_origins
     else [
-        "http://localhost:5173",
+        "http://localhost:5173",       # Vite dev server
+        "http://127.0.0.1:5173",
+        "http://localhost:5199",       # second dev port (two accounts side by side)
+        "http://127.0.0.1:5199",
         "http://localhost:3000",
         "http://localhost",
         "http://31.57.156.201",
@@ -47,6 +50,21 @@ init_db()
 from database import init_admin
 init_admin()
 
+# Expired sessions already stop working (active_sessions view); this just keeps
+# the table small. Once at start-up, then daily.
+import asyncio
+from utils import purge_expired_sessions
+purge_expired_sessions()
+
+
+@app.on_event("startup")
+async def _schedule_session_purge():
+    async def loop():
+        while True:
+            await asyncio.sleep(24 * 3600)
+            purge_expired_sessions()
+    asyncio.create_task(loop())
+
 # Include Routers
 app.include_router(auth.router)
 app.include_router(server.router)
@@ -55,6 +73,7 @@ app.include_router(friends.router)
 app.include_router(chat.router)
 app.include_router(user.router)
 app.include_router(admin.router)
+app.include_router(voice.router)
 
 @app.get("/")
 async def root():

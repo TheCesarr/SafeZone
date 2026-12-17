@@ -4,14 +4,16 @@ import { useAuthContext } from './AuthContext';
 import { useUIContext } from './UIContext';
 import { useServerContext } from './ServerContext';
 import { useChatContext } from './ChatContext';
+import { useNotificationContext } from './NotificationContext';
 
 const LobbyContext = createContext(null);
 
 export const LobbyProvider = ({ children }) => {
-    const { authState } = useAuthContext();
+    const { authState, signOutLocally } = useAuthContext();
     const { unread, showToast } = useUIContext();
     const { fetchServers, fetchFriends, setServerMembers } = useServerContext();
     const { uuid } = useChatContext();
+    const notifications = useNotificationContext();
 
     // Update serverMembers when online users change
     const updateGlobalUsers = (usersArray) => {
@@ -49,7 +51,22 @@ export const LobbyProvider = ({ children }) => {
         (sender) => {
             unread.markDMUnread(sender);
         },
-        updateGlobalUsers
+        updateGlobalUsers,
+        {
+            onChannelMessage: (data) => notifications.handleChannelMessage({
+                serverId: data.server_id,
+                channelId: data.channel_id,
+                channelName: data.channel_name,
+                sender: data.sender,
+                senderName: data.sender_display_name,
+                preview: data.preview,
+                mentioned: data.mentioned,
+                isLocal: false,
+            }),
+            onDirectMessage: notifications.handleDirectMessage,
+            onFriendsChanged: fetchFriends,
+            onSessionRevoked: () => signOutLocally('Bu cihazdaki oturum kapatıldı. Devam etmek için tekrar giriş yap.'),
+        }
     );
 
     return <LobbyContext.Provider value={lobby}>{children}</LobbyContext.Provider>;

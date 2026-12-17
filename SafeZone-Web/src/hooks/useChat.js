@@ -1,13 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
 import { getUrl, getWsTicket } from '../utils/api';
-import SoundManager from '../utils/SoundManager';
 import toast from '../utils/toast';
 
 const PAGE_SIZE = 50;
 
 // v2: Added connectToChannel and message handling
-export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
+export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
+    // Socket handler is created per channel connection: always call the latest callback
+    const onIncomingRef = useRef(onIncomingMessage);
+    onIncomingRef.current = onIncomingMessage;
     const currentUsername = authState.user?.username || '';
+    // Ref so WebSocket handlers (created once) always see the current name
+    const usernameRef = useRef(currentUsername);
+    usernameRef.current = currentUsername;
 
     const [messages, setMessages] = useState([]);
     const [inputText, setInputText] = useState("");
@@ -54,6 +59,9 @@ export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
         const userId = authState.user?.username || uuid.current;
         // Get short-lived ticket instead of sending persistent token in URL
         const ticket = await getWsTicket(authState.token);
+        // Switched channel while waiting: that newer call opens its own socket
+        if (currentChannelId.current !== channel.id) return;
+        if (chatWs.current) chatWs.current.close();
         const wsUrl = getUrl(`/ws/room/${channel.id}/${userId}?token=${encodeURIComponent(ticket)}`, 'ws');
         chatWs.current = new WebSocket(wsUrl);
 
@@ -69,31 +77,9 @@ export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
 
     const handleIncomingMessage = (msg) => {
         if (msg.type === 'chat') {
-            if (msg.sender !== authState.user.username) {
-                SoundManager.playMessage();
-                if (onUnreadMessage) onUnreadMessage();
-
-                // @Mention detection
-                const myUsername = authState.user?.username || '';
-                const isMentioned = myUsername && msg.text && msg.text.toLowerCase().includes(`@${myUsername.toLowerCase()}`);
-
-                if (isMentioned) {
-                    SoundManager.playMention();
-                    if (window.SAFEZONE_API?.notify) {
-                        window.SAFEZONE_API.notify(
-                            `@${msg.sender} seni mention etti`,
-                            msg.text.length > 80 ? msg.text.slice(0, 80) + '…' : msg.text
-                        );
-                    }
-                } else {
-                    // General message notification (if not focused)
-                    if (window.SAFEZONE_API?.notify && document.hidden) {
-                        window.SAFEZONE_API.notify(
-                            `Yeni mesaj: ${msg.sender}`,
-                            msg.text.length > 80 ? msg.text.slice(0, 80) + '…' : msg.text
-                        );
-                    }
-                }
+            if (msg.sender !== usernameRef.current) {
+                // Sound / desktop notification decided by NotificationContext (settings, focus, mentions)
+                onIncomingRef.current?.(msg);
             }
             setMessages(prev => [...prev, {
                 id: msg.id,
@@ -113,6 +99,8 @@ export const useChat = (authState, uuid, chatWs, roomWs, onUnreadMessage) => {
             setMessages(msgs);
             setHasMore(msgs.length >= PAGE_SIZE);
         } else if (msg.type === 'typing') {
+            // The server echoes typing events back to the sender; don't show "you are typing"
+            if (msg.sender === usernameRef.current) return;
             setTypingUsers(prev => {
                 const newSet = new Set(prev);
                 newSet.add(msg.sender);

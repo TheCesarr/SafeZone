@@ -13,13 +13,10 @@ if (type !== 'client' && type !== 'admin') {
   process.exit(1);
 }
 
-// Read secret from environment, not hardcoded
-const secret = type === 'admin'
-  ? (process.env.ADMIN_SECRET || 'SAFEZONE_ADMIN_V2_SECRET_KEY_99887766')
-  : '';
-
-const content = `module.exports = {\n  type: '${type}',\n  adminSecret: '${secret}'\n};\n`;
+// Only the build type is written here. No secrets: everything in this file ends up
+// inside the packaged app, which is published publicly on GitHub Releases.
+const content = `module.exports = {\n  type: '${type}'\n};\n`;
 
 const targetPath = path.join(__dirname, 'electron/build_config.cjs');
 fs.writeFileSync(targetPath, content);
-console.log(`[Build Setup] Configured for: ${type} (Secret: ${secret ? 'YES' : 'NO'})`);
+console.log(`[Build Setup] Configured for: ${type}`);

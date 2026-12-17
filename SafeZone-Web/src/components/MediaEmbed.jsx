@@ -12,7 +12,7 @@ const MediaEmbed = ({ url }) => {
         setLoading(true);
 
         // 1. YouTube Detection → thumbnail mode (no iframe = no Error 153)
-        const ytRegex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i;
+        const ytRegex = /(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?/\s]{11})/i;
         const ytMatch = url.match(ytRegex);
         if (ytMatch && ytMatch[1]) {
             setMediaType('youtube');

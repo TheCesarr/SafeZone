@@ -1,8 +1,8 @@
 from fastapi import APIRouter
-from models import ChannelCreate, ChannelRename, ChannelDelete
+from models import ChannelCreate, ChannelRename, ChannelDelete, ChannelPermissions
 from database import get_db_connection
 from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_CHANNELS, safe_error
-from state import broadcast_lobby_update, broadcast_room_update
+from state import broadcast_lobby_update, broadcast_room_update, enforce_room_access
 import uuid
 import sqlite3
 
@@ -15,7 +15,7 @@ async def create_channel(data: ChannelCreate):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -54,7 +54,7 @@ async def rename_channel(data: ChannelRename):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -72,7 +72,13 @@ async def rename_channel(data: ChannelRename):
              conn.close()
              return {"status": "error", "message": "Yetkiniz yok! (Kanalları Yönet)"}
         
-        c.execute("UPDATE channels SET name = ? WHERE id = ?", (data.new_name, data.channel_id))
+        new_name = (data.new_name or '').strip()[:100]
+        if not new_name:
+            conn.close()
+            return {"status": "error", "message": "Kanal adı boş olamaz."}
+        c.execute("UPDATE channels SET name = ? WHERE id = ?", (new_name, data.channel_id))
+        if data.topic is not None:
+            c.execute("UPDATE channels SET topic = ? WHERE id = ?", (data.topic.strip()[:1024], data.channel_id))
         conn.commit()
         conn.close()
         
@@ -87,7 +93,7 @@ async def delete_channel(data: ChannelDelete):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user: conn.close(); return {"status":"error", "message":"Invalid token"}
         
@@ -99,6 +105,7 @@ async def delete_channel(data: ChannelDelete):
             conn.close(); return {"status":"error", "message":"Yetkiniz yok! (Kanalları Yönet)"}
             
         c.execute("DELETE FROM channel_messages WHERE channel_id = ?", (data.channel_id,))
+        c.execute("DELETE FROM notification_settings WHERE target_type = 'channel' AND target_id = ?", (data.channel_id,))
         c.execute("DELETE FROM channels WHERE id = ?", (data.channel_id,))
         conn.commit()
         conn.close()
@@ -107,6 +114,60 @@ async def delete_channel(data: ChannelDelete):
         return {"status":"success"}
     except Exception as e:
         return safe_error(e, "delete_channel")
+
+@router.post("/permissions")
+async def set_channel_permissions(data: ChannelPermissions):
+    """
+    Lock/unlock a channel. When locked, only members with one of `role_ids`
+    (plus owner, SysAdmin, ADMINISTRATOR and MANAGE_CHANNELS) can see and join it.
+    """
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
+        user = c.fetchone()
+        if not user:
+            conn.close()
+            return {"status": "error", "message": "Invalid token"}
+
+        c.execute("SELECT server_id, name FROM channels WHERE id = ?", (data.channel_id,))
+        channel = c.fetchone()
+        if not channel:
+            conn.close()
+            return {"status": "error", "message": "Channel not found"}
+        server_id = channel['server_id']
+
+        if not check_permission(user['id'], server_id, PERM_MANAGE_CHANNELS):
+            conn.close()
+            return {"status": "error", "message": "Yetkiniz yok! (Kanalları Yönet)"}
+
+        # Only roles of this same server may be attached
+        role_ids = sorted(set(data.role_ids)) if data.is_private else []
+        if role_ids:
+            placeholders = ",".join("?" * len(role_ids))
+            c.execute(f"SELECT id FROM roles WHERE server_id = ? AND id IN ({placeholders})", (server_id, *role_ids))
+            valid = {row['id'] for row in c.fetchall()}
+            if valid != set(role_ids):
+                conn.close()
+                return {"status": "error", "message": "Geçersiz rol seçimi."}
+
+        c.execute("UPDATE channels SET is_private = ? WHERE id = ?", (1 if data.is_private else 0, data.channel_id))
+        c.execute("DELETE FROM channel_role_access WHERE channel_id = ?", (data.channel_id,))
+        c.executemany("INSERT INTO channel_role_access (channel_id, role_id) VALUES (?, ?)",
+                      [(data.channel_id, rid) for rid in role_ids])
+        conn.commit()
+        conn.close()
+
+        detail = f"locked, roles={role_ids}" if data.is_private else "unlocked"
+        log_event("CHANNEL", f"Permissions for {channel['name']} ({data.channel_id}): {detail}")
+        create_audit_log(server_id, user['id'], "CHANNEL_PERMISSIONS", "CHANNEL", data.channel_id, detail)
+
+        # Kick anyone now unauthorised out of the open room, then refresh everyone's channel list
+        await enforce_room_access(server_id)
+        return {"status": "success"}
+    except Exception as e:
+        return safe_error(e, "set_channel_permissions")
 
 # --- FAZ 4: CATEGORY MANAGEMENT ---
 
@@ -121,7 +182,7 @@ async def create_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -160,7 +221,7 @@ async def rename_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -195,7 +256,7 @@ async def delete_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -233,7 +294,7 @@ async def reorder_channels(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()

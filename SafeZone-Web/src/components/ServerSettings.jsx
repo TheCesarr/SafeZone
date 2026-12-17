@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getUrl } from '../utils/api';
 import toast from '../utils/toast';
+import { Trash2, X } from 'lucide-react';
 
 const PERMISSIONS = [
     { value: 1, label: "Kanalları Görüntüle", desc: "Kanalları ve o kanallardaki mesajları görebilme." },
@@ -37,6 +38,8 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged }) 
         if (activeTab === 'roles') {
             fetchRoles();
         }
+        // fetchRoles is re-created each render; tab and server are what should trigger a reload
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeTab, server.id]);
 
     // --- OVERVIEW ACTIONS ---
@@ -307,15 +310,15 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged }) 
                                             <div style={{ borderTop: `2px solid ${borderColor}`, padding: '16px 20px', display: 'flex', gap: '10px', backgroundColor: sidebarColor, flexShrink: 0 }}>
                                                 <button
                                                     onClick={handleSaveRole}
-                                                    style={{ padding: '10px 24px', backgroundColor: '#3ba55c', color: '#fff', border: 'none', borderRadius: '3px', fontWeight: 'bold', cursor: 'pointer', fontSize: '14px' }}
+                                                    style={{ padding: '10px 24px', backgroundColor: '#23a55a', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 600, cursor: 'pointer', fontSize: '14px' }}
                                                 >
-                                                    💾 Kaydet
+                                                    Değişiklikleri Kaydet
                                                 </button>
                                                 <button
                                                     onClick={handleDeleteRole}
                                                     style={{ padding: '10px 24px', backgroundColor: 'transparent', color: '#ed4245', border: '1px solid #ed4245', borderRadius: '3px', fontWeight: 'bold', cursor: 'pointer', fontSize: '14px' }}
                                                 >
-                                                    🗑️ Rolü Sil
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><Trash2 size={15} aria-hidden="true" /> Rolü Sil</span>
                                                 </button>
                                             </div>
                                         </>
@@ -331,7 +334,7 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged }) 
 
                 {/* ESC to close hint */}
                 <div style={{ position: 'absolute', top: '20px', right: '40px', display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: 0.5 }}>
-                    <div onClick={onClose} style={{ width: '36px', height: '36px', borderRadius: '50%', border: `2px solid ${textColor}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px', cursor: 'pointer', color: textColor }}>✕</div>
+                    <div onClick={onClose} role="button" aria-label="Kapat" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') onClose(); }} style={{ width: '36px', height: '36px', boxSizing: 'border-box', borderRadius: '50%', border: `2px solid ${mutedColor}`, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: mutedColor }}><X size={18} aria-hidden="true" /></div>
                     <div style={{ fontSize: '12px', fontWeight: 'bold', marginTop: '5px', color: textColor }}>ESC</div>
                 </div>
             </div>

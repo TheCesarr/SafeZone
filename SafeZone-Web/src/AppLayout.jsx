@@ -1,10 +1,13 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { AtSign, Hash, Home, MessageSquareText, Volume2 } from 'lucide-react';
 import { useAuthContext } from './contexts/AuthContext';
 import { useUIContext } from './contexts/UIContext';
 import { useServerContext } from './contexts/ServerContext';
 import { useChatContext } from './contexts/ChatContext';
 import { useVoiceContext } from './contexts/VoiceContext';
 import { useLobbyContext } from './contexts/LobbyContext';
+import toast from './utils/toast';
+import { PERMISSIONS, hasPermission } from './utils/permissions';
 
 import ServerSidebar from './components/ServerSidebar';
 import ChannelList from './components/ChannelList';
@@ -12,6 +15,7 @@ import ChatArea from './components/ChatArea';
 import MemberList from './components/MemberList';
 import VoiceRoom from './components/VoiceRoom';
 import FriendsDashboard from './components/FriendsDashboard';
+import ChannelSettingsModal from './components/ChannelSettingsModal';
 import ServerSettings from './components/ServerSettings';
 import SettingsPanel from './components/SettingsPanel';
 import AdminDashboard from './components/AdminDashboard';
@@ -21,7 +25,9 @@ import Modal from './components/Modal';
 import UpdateNotifier from './components/UpdateNotifier';
 import { ServerContextMenu, UserContextMenu, MessageContextMenu, ChannelContextMenu } from './components/ContextMenus';
 import ToastContainer from './components/common/Toast';
+import StatusDot from './components/common/StatusDot';
 import { getUrl } from './utils/api';
+import { saveUserVolume, getUserVolume } from './utils/userVolumes';
 
 const MemoChannelList = React.memo(ChannelList);
 const MemoChatArea = React.memo(ChatArea);
@@ -69,13 +75,48 @@ const AppLayout = () => {
 
     const [channelListWidth, setChannelListWidth] = useState(240);
     const [memberListWidth] = useState(240);
+    // Member list beside text channels: toggled from the header, remembered on this device
+    const [showMemberList, setShowMemberList] = useState(() => localStorage.getItem('safezone_member_list') !== '0');
+    const toggleMemberList = useCallback(() => setShowMemberList(v => {
+        localStorage.setItem('safezone_member_list', v ? '0' : '1');
+        return !v;
+    }), []);
+    // ChatArea renders its header buttons (pins, members, search) into this slot
+    const [headerActionsEl, setHeaderActionsEl] = useState(null);
     const [isResizing, setIsResizing] = useState(null);
     const resizeStartX = useRef(0);
     const resizeStartWidth = useRef(0);
 
     const [showFriendsList, setShowFriendsList] = useState(false);
-    const [showAddFriend, setShowAddFriend] = useState(false);
-    const [friendInput, setFriendInput] = useState('');
+
+    // --- Clicked desktop notification: open the channel / DM it came from ---
+    const navigateRef = useRef(null);
+    navigateRef.current = (target) => {
+        if (!target) return;
+        if (target.dm) {
+            // Not a friend? Fall back to the server member so the header shows their display name
+            const friend = serverData.friends?.find(f => f.username === target.dm)
+                || serverData.serverMembers?.find(m => m.username === target.dm)
+                || { username: target.dm };
+            serverData.selectServer(null);
+            // Home view, so the sidebar lists DMs instead of "pick a server"
+            setShowFriendsList(true);
+            lobby.startDM(friend);
+            unread.markDMRead(target.dm);
+            return;
+        }
+        const server = serverData.myServers?.find(s => s.id === target.serverId);
+        const channel = server?.channels?.find(c => c.id === target.channelId);
+        if (!server || !channel) return; // left the server or lost access meanwhile
+        serverData.selectServer(server);
+        serverData.setSelectedChannel(channel);
+        unread.markChannelRead(channel.id);
+    };
+    useEffect(() => {
+        const onNavigate = (e) => navigateRef.current?.(e.detail);
+        window.addEventListener('safezone:navigate', onNavigate);
+        return () => window.removeEventListener('safezone:navigate', onNavigate);
+    }, []);
 
     // --- Channel selection effect ---
     useEffect(() => {
@@ -134,6 +175,64 @@ const AppLayout = () => {
         setContextMenu({ x: e.clientX, y: e.clientY, serverId: server.id });
     }, []);
 
+    // Stable handle, so the memoised callback below doesn't change every render
+    const fetchConversationsRef = useRef(lobby.fetchConversations);
+    fetchConversationsRef.current = lobby.fetchConversations;
+    // Profile card "send message": deliver the typed text (if any), then open that DM
+    const handleOpenDM = useCallback(async (username, text) => {
+        if (text) {
+            try {
+                await fetch(getUrl('/dm/send'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: authState.token, receiver_username: username, content: text })
+                });
+                fetchConversationsRef.current();
+            } catch (e) {
+                console.error(e);
+                toast.error('Mesaj gönderilemedi.');
+            }
+        }
+        navigateRef.current({ dm: username });
+    }, [authState.token]);
+    const handleEditProfile = useCallback(() => setShowSettings(true), []);
+    const openDMByName = useCallback((username) => navigateRef.current({ dm: username }), []);
+
+    // Unread DMs as rail shortcuts (newest conversation first, at most 5), minus the one open now
+    const unreadDMUsers = useMemo(() => {
+        const names = [...(unread.unreadDMs || [])].filter(n => n !== lobby.selectedDM?.username);
+        const find = (n) => lobby.conversations.find(c => c.username === n)
+            || serverData.friends?.find(f => f.username === n)
+            || { username: n };
+        const rank = (n) => { const i = lobby.conversations.findIndex(c => c.username === n); return i < 0 ? 1e9 : i; };
+        return names.sort((a, b) => rank(a) - rank(b)).slice(0, 5).map(find);
+    }, [unread.unreadDMs, lobby.selectedDM?.username, lobby.conversations, serverData.friends]);
+
+    // Friendship buttons under the DM welcome, depending on where the two of you stand
+    const dmWelcomeActions = (() => {
+        const dm = lobby.selectedDM;
+        if (!dm) return null;
+        const friend = serverData.friends?.find(f => f.username === dm.username);
+        const incoming = serverData.friendRequests?.incoming?.some(r => r.username === dm.username);
+        const outgoing = serverData.friendRequests?.outgoing?.some(r => r.username === dm.username);
+        if (friend) {
+            return <button type="button" className="sz-welcome-btn" onClick={() => serverData.removeFriend(friend.id)}>Arkadaşlıktan Çıkar</button>;
+        }
+        if (incoming) {
+            return (
+                <>
+                    <button type="button" className="sz-welcome-btn is-primary" onClick={() => serverData.respondFriendRequest(dm.username, 'accept')}>İsteği Kabul Et</button>
+                    <button type="button" className="sz-welcome-btn" onClick={() => serverData.respondFriendRequest(dm.username, 'reject')}>Yoksay</button>
+                </>
+            );
+        }
+        if (outgoing) {
+            return <button type="button" className="sz-welcome-btn" disabled>Arkadaşlık İsteği Gönderildi</button>;
+        }
+        if (!dm.discriminator) return null;
+        return <button type="button" className="sz-welcome-btn is-primary" onClick={() => serverData.addFriend(`${dm.username}#${dm.discriminator}`)}>Arkadaş Ekle</button>;
+    })();
+
     const handleUserContextMenu = useCallback((e, user) => {
         e.preventDefault();
         e.stopPropagation();
@@ -141,6 +240,7 @@ const AppLayout = () => {
     }, []);
 
     const handleRemoteVolume = useCallback((userId, vol) => {
+        saveUserVolume(userId, vol); // remembered, and applied again on the next connection
         const pc = webrtc.peerConnections.current?.[userId];
         if (pc && pc._gainNode) { pc._gainNode.gain.value = vol; vol = 1.0; }
         if (!webrtc.remoteAudioRefs.current) return;
@@ -156,13 +256,15 @@ const AppLayout = () => {
         const isMuted = Array.isArray(audios) ? audios[0]?.muted : audios?.muted;
         if (Array.isArray(audios)) audios.forEach(a => { if (a) a.muted = !isMuted; });
         else if (audios) audios.muted = !isMuted;
-        setUserContextMenu(prev => ({ ...prev }));
+        setUserContextMenu(prev => (prev?.user ? { ...prev } : prev)); // refresh only an open menu
     }, [webrtc]);
 
     const handleShareServer = useCallback((serverId) => {
         const srv = serverData.myServers.find(s => s.id === serverId);
         if (srv?.invite_code) {
-            navigator.clipboard.writeText(srv.invite_code);
+            navigator.clipboard.writeText(srv.invite_code)
+                .then(() => toast.success(`Davet kodu kopyalandı: ${srv.invite_code}`))
+                .catch(() => toast.info(`Davet kodu: ${srv.invite_code}`));
         }
         setContextMenu(null);
     }, [serverData.myServers]);
@@ -185,15 +287,16 @@ const AppLayout = () => {
 
     // --- Main Layout ---
     return (
-        <div style={{ display: 'flex', flexDirection: 'row', width: '100vw', height: '100vh', background: `linear-gradient(135deg, ${colors.background} 0%, ${colors.sidebar} 100%)`, color: colors.text, overflow: 'hidden' }}>
+        <div style={{ display: 'flex', flexDirection: 'row', width: '100vw', height: '100vh', background: colors.background, color: colors.text, overflow: 'hidden' }}>
 
             {/* SIDEBAR */}
             <MemoServerSidebar
                 myServers={serverData.myServers}
                 selectedServer={serverData.selectedServer}
-                showFriendsList={showFriendsList}
+                showFriendsList={showFriendsList || !serverData.selectedServer}
                 unreadChannels={unread.unreadChannels}
-                unreadDMs={unread.unreadDMs}
+                unreadDMUsers={unreadDMUsers}
+                onOpenDM={openDMByName}
                 friendRequestsCount={serverData.friendRequests.incoming.length}
                 onServerClick={(s) => { serverData.selectServer(s); setShowFriendsList(false); lobby.setSelectedDM(null); }}
                 onFriendsClick={() => { setShowFriendsList(true); serverData.selectServer(null); lobby.setSelectedDM(null); }}
@@ -210,14 +313,14 @@ const AppLayout = () => {
             <MemoChannelList
                 colors={colors}
                 width={channelListWidth}
-                showFriendsList={showFriendsList}
+                showFriendsList={showFriendsList || !serverData.selectedServer}
                 friendRequests={serverData.friendRequests.incoming || []}
                 friends={serverData.friends}
                 onlineUserIds={lobby.onlineUserIds}
                 userStatuses={lobby.userStatuses}
-                handleRespondRequest={(username, action) => serverData.respondFriendRequest(username, action)}
-                setShowAddFriend={setShowAddFriend}
-                handleRemoveFriend={(username) => { const f = serverData.friends.find(fr => fr.username === username); if (f) serverData.removeFriend(f.id); }}
+                conversations={lobby.conversations}
+                selectedDM={lobby.selectedDM}
+                onOpenFriends={() => lobby.setSelectedDM(null)}
                 selectedServer={serverData.selectedServer}
                 serverMembers={serverData.serverMembers}
                 setShowChannelCreateModal={setShowChannelCreateModal}
@@ -245,21 +348,59 @@ const AppLayout = () => {
                 onScreenShare={webrtc.startScreenShare}
                 stopScreenShare={webrtc.stopScreenShare}
                 isScreenSharing={webrtc.isScreenSharing}
+                isCameraOn={webrtc.isCameraOn}
                 canSpeak={webrtc.canSpeak}
                 handleServerSettings={() => setShowServerSettings(true)}
+                serverMenuOpen={!!contextMenu?.fromHeader && contextMenu?.serverId === serverData.selectedServer?.id}
+                onCreateChannel={(type) => { setNewChannelType(type); setShowChannelCreateModal(true); }}
+                onEditChannel={(ch) => setEditingChannel(ch)}
             >
                 <div onMouseDown={(e) => handleResizeStart(e, 'channel')} style={{ position: 'absolute', top: 0, right: -2, width: '4px', height: '100%', cursor: 'ew-resize', zIndex: 10 }} />
             </MemoChannelList>
 
             {/* MAIN AREA */}
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'transparent', order: 3 }}>
-                {/* Header */}
-                <div style={{ padding: '15px', borderBottom: '1px solid rgba(255,255,255,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(22,22,22,0.6)', backdropFilter: 'blur(20px)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span style={{ fontSize: '24px' }}>{lobby.selectedDM ? '@' : (serverData.selectedChannel?.type === 'voice' ? '🔊' : '#')}</span>
-                        <span style={{ fontWeight: 'bold' }}>{lobby.selectedDM ? lobby.selectedDM.username : (serverData.selectedChannel?.name || 'Hoşgeldin')}</span>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: colors.background, order: 3 }}>
+                {/* Header: 48px bar with a hairline shadow, like the rest of the top edges.
+                    The Friends page on home draws its own bar with tabs. */}
+                {(lobby.selectedDM || serverData.selectedServer) && (
+                <div style={{ height: '48px', boxSizing: 'border-box', padding: '0 16px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: colors.background, boxShadow: `0 1px 0 ${colors.divider}, 0 2px 2px rgba(0,0,0,0.06)`, zIndex: 2 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 auto' }}>
+                        {/* '#' only makes sense for a channel; the home/friends view gets its own icon and title */}
+                        {lobby.selectedDM && (() => {
+                            // DM: the other person's avatar with their presence, like a profile chip
+                            const dm = lobby.selectedDM;
+                            const st = lobby.onlineUserIds.includes(dm.username) ? (lobby.userStatuses[dm.username] || 'online') : 'offline';
+                            return (
+                                <div style={{ position: 'relative', width: '24px', height: '24px', borderRadius: '50%', flexShrink: 0, background: dm.avatar_color || colors.accent, color: '#fff', fontSize: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    {dm.avatar_url ? <img src={getUrl(dm.avatar_url)} alt="" style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }} /> : dm.username.slice(0, 2).toUpperCase()}
+                                    <StatusDot status={st} size={8} ring={colors.background} style={{ right: -3, bottom: -3 }} />
+                                </div>
+                            );
+                        })()}
+                        {!lobby.selectedDM && (() => {
+                            const HeaderIcon = lobby.selectedDM ? AtSign
+                                : serverData.selectedChannel?.type === 'voice' ? Volume2
+                                    : (serverData.selectedChannel || serverData.selectedServer) ? Hash : Home;
+                            return <HeaderIcon size={22} color={colors.textMuted} aria-hidden="true" />;
+                        })()}
+                        <span style={{ fontWeight: 600, fontSize: '16px', color: colors.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 0, maxWidth: '50%' }}>{lobby.selectedDM ? (lobby.selectedDM.display_name || lobby.selectedDM.username) : (serverData.selectedChannel?.name || (serverData.selectedServer ? 'Kanal seçin' : 'Ana Sayfa'))}</span>
+                        {(() => {
+                            // Topic from the server list, so edits by others show up without reselecting the channel
+                            if (lobby.selectedDM || serverData.selectedChannel?.type !== 'text') return null;
+                            const live = serverData.selectedServer?.channels?.find(c => c.id === serverData.selectedChannel.id);
+                            const topic = (live?.topic ?? serverData.selectedChannel.topic ?? '').trim();
+                            if (!topic) return null;
+                            return (
+                                <>
+                                    <div aria-hidden="true" style={{ width: '1px', height: '24px', background: colors.border, margin: '0 4px', flexShrink: 0 }} />
+                                    <span title={topic} style={{ fontSize: '14px', color: colors.textSecondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{topic}</span>
+                                </>
+                            );
+                        })()}
                     </div>
+                    <div ref={setHeaderActionsEl} style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0, marginLeft: '16px' }} />
                 </div>
+                )}
 
                 {/* Content */}
                 <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
@@ -306,11 +447,17 @@ const AppLayout = () => {
                                 authToken={authState.token}
                                 setMessages={lobby.selectedDM ? lobby.setDmHistory : chat.setMessages}
                                 serverRoles={serverData.serverRoles || []}
+                                onOpenDM={handleOpenDM}
+                                onEditProfile={handleEditProfile}
+                                dmWelcomeActions={dmWelcomeActions}
                                 selectedServer={serverData.selectedServer}
                                 onRoleToggled={() => serverData.fetchMembers(serverData.selectedServer?.id)}
+                                headerActionsTarget={headerActionsEl}
+                                showMemberList={showMemberList}
+                                onToggleMemberList={toggleMemberList}
                             />
 
-                            {serverData.selectedChannel?.type === 'text' && !lobby.selectedDM && (
+                            {serverData.selectedChannel?.type === 'text' && !lobby.selectedDM && showMemberList && (
                                 <MemoMemberList
                                     members={serverData.serverMembers}
                                     onlineUserIds={lobby.onlineUserIds}
@@ -324,6 +471,8 @@ const AppLayout = () => {
                                     selectedServer={serverData.selectedServer}
                                     authToken={authState.token}
                                     onRoleToggled={() => serverData.fetchMembers(serverData.selectedServer?.id)}
+                                    onOpenDM={handleOpenDM}
+                                    onEditProfile={handleEditProfile}
                                 />
                             )}
                         </>
@@ -339,23 +488,45 @@ const AppLayout = () => {
                             isScreenSharing={webrtc.isScreenSharing}
                             screenStreamRef={webrtc.screenStreamRef}
                             remoteScreenStreams={webrtc.remoteScreenStreams}
+                            remoteCameraStreams={webrtc.remoteCameraStreams}
+                            localCameraStream={webrtc.localCameraStream}
+                            isCameraOn={webrtc.isCameraOn}
+                            onToggleCamera={webrtc.isCameraOn ? webrtc.stopCamera : webrtc.startCamera}
                             remoteAudioRefs={webrtc.remoteAudioRefs}
                             serverMembers={serverData.serverMembers}
                             screenSources={webrtc.screenSources}
                             startScreenShareWithSource={webrtc.startScreenShareWithSource}
                             onCancelScreenPicker={() => webrtc.setScreenSources([])}
+                            isConnected={webrtc.activeVoiceChannel?.id === serverData.selectedChannel.id}
+                            myUsername={authState.user?.username}
+                            isMuted={webrtc.isMuted}
+                            isDeafened={webrtc.isDeafened}
+                            canSpeak={webrtc.canSpeak}
+                            onToggleMute={webrtc.toggleMute}
+                            onToggleDeafen={webrtc.toggleDeafen}
+                            onScreenShare={webrtc.startScreenShare}
+                            stopScreenShare={webrtc.stopScreenShare}
+                            onDisconnect={webrtc.disconnectVoice}
+                            onJoin={() => webrtc.connectToRoom(serverData.selectedChannel)}
+                            previewUsers={lobby.roomDetails?.[serverData.selectedChannel.id] || []}
+                            inviteCode={serverData.selectedServer?.invite_code}
+                            onVolumeChange={handleRemoteVolume}
+                            onToggleUserMute={handleRemoteMute}
                         />
+                    ) : serverData.selectedServer ? (
+                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textMuted, fontSize: '15px' }}>
+                            Soldan bir kanal seç.
+                        </div>
                     ) : (
                         <FriendsDashboard
-                            colors={colors}
                             friends={serverData.friends}
-                            requests={serverData.friendRequests}
+                            friendRequests={serverData.friendRequests}
                             onlineUserIds={lobby.onlineUserIds}
                             userStatuses={lobby.userStatuses}
-                            setShowAddFriend={setShowAddFriend}
                             handleAddFriend={serverData.addFriend}
                             handleRemoveFriend={serverData.removeFriend}
                             handleRespondRequest={serverData.respondFriendRequest}
+                            handleCancelRequest={serverData.cancelFriendRequest}
                             handleStartDM={(friend) => { lobby.startDM(friend); unread.markDMRead(friend.username); }}
                         />
                     )}
@@ -388,50 +559,40 @@ const AppLayout = () => {
             {/* MODALS */}
             {showCreateServer && (
                 <Modal title="Sunucu Oluştur" onClose={() => { setShowCreateServer(false); setModalInput(''); }} colors={colors}>
-                    <p style={{ color: '#aaa', marginBottom: '16px' }}>Yeni sunucunun adı ne olsun?</p>
-                    <input autoFocus type="text" placeholder="Sunucu Adı" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); } } }} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Yeni sunucunun adı ne olsun?</p>
+                    <input autoFocus type="text" placeholder="Sunucu Adı" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
-                        <button onClick={() => { setShowCreateServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Oluştur</button>
+                        <button onClick={() => { setShowCreateServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: colors.text, border: 'none', cursor: 'pointer' }}>İptal</button>
+                        <button onClick={async () => { const ok = await serverData.handleCreateServer(modalInput); if (ok) { setShowCreateServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Oluştur</button>
                     </div>
                 </Modal>
             )}
 
             {showJoinServer && (
                 <Modal title="Sunucuya Katıl" onClose={() => { setShowJoinServer(false); setModalInput(''); }} colors={colors}>
-                    <p style={{ color: '#aaa', marginBottom: '16px' }}>Arkadaşının attığı davet kodunu gir.</p>
-                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); } } }} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Arkadaşının attığı davet kodunu gir.</p>
+                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
-                        <button onClick={() => { setShowJoinServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
+                        <button onClick={() => { setShowJoinServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: colors.text, border: 'none', cursor: 'pointer' }}>İptal</button>
+                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
                     </div>
                 </Modal>
             )}
 
             {showChannelCreateModal && (
                 <Modal title="Kanal Oluştur" onClose={() => setShowChannelCreateModal(false)} colors={colors}>
-                    <input autoFocus type="text" placeholder="Kanal ismi" value={newChannelName} onChange={e => setNewChannelName(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateChannel(serverData.selectedServer.id, newChannelName, newChannelType); if (ok) { setShowChannelCreateModal(false); setNewChannelName(''); } } }} style={{ width: '100%', padding: '10px', marginBottom: '16px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
+                    <input autoFocus type="text" placeholder="Kanal ismi" value={newChannelName} onChange={e => setNewChannelName(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleCreateChannel(serverData.selectedServer.id, newChannelName, newChannelType); if (ok) { setShowChannelCreateModal(false); setNewChannelName(''); } } }} style={{ width: '100%', padding: '10px', marginBottom: '16px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
                     <div style={{ marginBottom: '16px', display: 'flex', gap: '10px' }}>
-                        <button onClick={() => setNewChannelType('text')} style={{ flex: 1, padding: '10px', background: newChannelType === 'text' ? colors.accent : '#333', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>💬 Yazılı</button>
-                        <button onClick={() => setNewChannelType('voice')} style={{ flex: 1, padding: '10px', background: newChannelType === 'voice' ? colors.accent : '#333', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>🔊 Sesli</button>
+                        <button onClick={() => setNewChannelType('text')} aria-pressed={newChannelType === 'text'} style={{ flex: 1, padding: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', background: newChannelType === 'text' ? colors.accent : colors.cardHover, color: newChannelType === 'text' ? '#fff' : colors.text, border: 'none', borderRadius: '4px', cursor: 'pointer' }}><MessageSquareText size={18} aria-hidden="true" /> Yazılı</button>
+                        <button onClick={() => setNewChannelType('voice')} aria-pressed={newChannelType === 'voice'} style={{ flex: 1, padding: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', background: newChannelType === 'voice' ? colors.accent : colors.cardHover, color: newChannelType === 'voice' ? '#fff' : colors.text, border: 'none', borderRadius: '4px', cursor: 'pointer' }}><Volume2 size={18} aria-hidden="true" /> Sesli</button>
                     </div>
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-                        <button onClick={() => { setShowChannelCreateModal(false); setNewChannelName(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
+                        <button onClick={() => { setShowChannelCreateModal(false); setNewChannelName(''); }} style={{ padding: '8px 16px', background: 'transparent', color: colors.text, border: 'none', cursor: 'pointer' }}>İptal</button>
                         <button onClick={async () => { const ok = await serverData.handleCreateChannel(serverData.selectedServer.id, newChannelName, newChannelType); if (ok) { setShowChannelCreateModal(false); setNewChannelName(''); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Oluştur</button>
                     </div>
                 </Modal>
             )}
 
-            {showAddFriend && (
-                <Modal title="Arkadaş Ekle" onClose={() => { setShowAddFriend(false); setFriendInput(''); }} colors={colors}>
-                    <p style={{ color: '#aaa', marginBottom: '16px' }}>Örnek: admin#1234</p>
-                    <input autoFocus type="text" placeholder="username#1234" value={friendInput} onChange={e => setFriendInput(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '4px', border: '1px solid #333', background: '#222', color: '#fff' }} />
-                    <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
-                        <button onClick={() => { setShowAddFriend(false); setFriendInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: '#aaa', border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={() => { serverData.addFriend(friendInput).then(ok => { if (ok) { setShowAddFriend(false); setFriendInput(''); } }); }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Ekle</button>
-                    </div>
-                </Modal>
-            )}
 
             {/* SETTINGS */}
             <SettingsPanel
@@ -477,6 +638,24 @@ const AppLayout = () => {
                     onLeave={(id) => { serverData.handleLeaveServer(id); setContextMenu(null); }}
                     onShare={handleShareServer}
                     isOwner={serverData.myServers.find(s => s.id === contextMenu.serverId)?.owner_id === authState.user?.id || authState.user?.is_sysadmin}
+                    onDone={() => setContextMenu(null)}
+                    onSettings={contextMenu.serverId === serverData.selectedServer?.id && hasPermission(serverData.selectedServer?.my_permissions, PERMISSIONS.MANAGE_SERVER)
+                        ? () => setShowServerSettings(true) : null}
+                    onCreateChannel={contextMenu.serverId === serverData.selectedServer?.id && hasPermission(serverData.selectedServer?.my_permissions, PERMISSIONS.MANAGE_CHANNELS)
+                        ? () => { setNewChannelType('text'); setShowChannelCreateModal(true); } : null}
+                />
+            )}
+
+            {/* Channel settings: rename + lock to roles ("Odayı Düzenle" used to open nothing) */}
+            {editingChannel && (
+                <ChannelSettingsModal
+                    key={editingChannel.id}
+                    channel={editingChannel}
+                    roles={serverData.serverRoles || []}
+                    colors={colors}
+                    onClose={() => setEditingChannel(null)}
+                    onRename={serverData.handleRenameChannel}
+                    onSavePermissions={serverData.handleSetChannelPermissions}
                 />
             )}
 
@@ -484,8 +663,10 @@ const AppLayout = () => {
                 <ChannelContextMenu
                     contextMenu={contextMenu}
                     onDelete={(id) => { serverData.handleDeleteChannel(id); setContextMenu(null); }}
-                    onEdit={(channelId, channelObj) => { setEditingChannel({ id: channelId, name: channelObj?.name || '' }); setContextMenu(null); }}
+                    onEdit={(channelId, channelObj) => { setEditingChannel(serverData.selectedServer?.channels?.find(c => c.id === channelId) || { id: channelId, name: channelObj?.name || '' }); setContextMenu(null); }}
                     myPermissions={serverData.selectedServer?.my_permissions}
+                    serverId={serverData.selectedServer?.id}
+                    onDone={() => setContextMenu(null)}
                 />
             )}
 
@@ -496,7 +677,7 @@ const AppLayout = () => {
                 onCopyId={(id) => { navigator.clipboard.writeText(id); setUserContextMenu(null); }}
                 onMute={handleRemoteMute}
                 onVolumeChange={handleRemoteVolume}
-                volume={userContextMenu?.user && webrtc.remoteAudioRefs.current[userContextMenu.user.uuid || userContextMenu.user.username]?.[0]?.volume}
+                volume={userContextMenu?.user ? getUserVolume(userContextMenu.user.uuid || userContextMenu.user.username) : 1}
                 isMuted={userContextMenu?.user && webrtc.remoteAudioRefs.current[userContextMenu.user.uuid || userContextMenu.user.username]?.[0]?.muted}
                 myPermissions={serverData.selectedServer?.my_permissions}
                 onKick={(u) => { serverData.kickMember(u.username); setUserContextMenu(null); }}

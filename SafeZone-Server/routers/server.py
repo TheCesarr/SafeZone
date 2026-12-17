@@ -1,7 +1,8 @@
 from fastapi import APIRouter, UploadFile, File, Form
 from models import ServerCreate, ServerJoin, RoleCreate
 from database import get_db_connection
-from utils import log_event, check_permission, get_user_permissions, create_audit_log, safe_error, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, validate_upload, ALLOWED_IMAGE_EXTS
+from state import enforce_room_access, broadcast_lobby_update
+from utils import log_event, check_permission, get_user_permissions, create_audit_log, safe_error, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, check_channel_access, can_bypass_channel_locks, validate_upload, ALLOWED_IMAGE_EXTS
 import uuid
 import secrets
 import sqlite3
@@ -17,7 +18,7 @@ async def create_server(data: ServerCreate):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -56,7 +57,7 @@ async def list_user_servers(token: str):
         c = conn.cursor()
         
         # Get User ID
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -64,18 +65,33 @@ async def list_user_servers(token: str):
             
         # Get Servers user is a member of
         c.execute('''
-            SELECT s.id, s.name, s.invite_code, s.owner_id 
+            SELECT s.id, s.name, s.invite_code, s.owner_id, s.icon_url,
+                   (SELECT COUNT(*) FROM members mm WHERE mm.server_id = s.id) AS member_count
             FROM servers s
             JOIN members m ON s.id = m.server_id
             WHERE m.user_id = ?
+              AND s.deleted_at IS NULL          -- removed by an admin
+            ORDER BY m.joined_at ASC, s.id      -- stable rail order: oldest join first
         ''', (user['id'],))
         
         servers = [dict(row) for row in c.fetchall()]
         
         # For each server, get channels
         for s in servers:
-            c.execute("SELECT id, name, type FROM channels WHERE server_id = ?", (s['id'],))
-            s['channels'] = [dict(row) for row in c.fetchall()]
+            c.execute("SELECT id, name, type, is_private, COALESCE(topic, '') AS topic FROM channels WHERE server_id = ?", (s['id'],))
+            channels = [dict(row) for row in c.fetchall()]
+            # Locked channels the user can't access are left out entirely
+            bypass = can_bypass_channel_locks(user['id'], s['id'])
+            visible = []
+            for ch in channels:
+                ch['is_private'] = bool(ch['is_private'])
+                if ch['is_private'] and not bypass and not check_channel_access(user['id'], ch['id']):
+                    continue
+                if ch['is_private']:
+                    c.execute("SELECT role_id FROM channel_role_access WHERE channel_id = ?", (ch['id'],))
+                    ch['allowed_role_ids'] = [r['role_id'] for r in c.fetchall()]
+                visible.append(ch)
+            s['channels'] = visible
             
             # Calculate and attach the user's permissions for this server
             s['my_permissions'] = get_user_permissions(user['id'], s['id'])
@@ -92,7 +108,7 @@ async def join_server(data: ServerJoin):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -137,7 +153,7 @@ async def get_server_members(server_id: str, token: str):
         c = conn.cursor()
         
         # Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -150,7 +166,8 @@ async def get_server_members(server_id: str, token: str):
         c = conn.cursor()
         # 1. Fetch Members with Details
         c.execute('''
-            SELECT m.user_id, u.username, u.display_name, u.discriminator, u.avatar_url, u.avatar_color, u.status, m.role as legacy_role
+            SELECT m.user_id, u.username, u.display_name, u.discriminator, u.avatar_url, u.avatar_color, u.status, m.role as legacy_role,
+                   u.is_sysadmin, u.custom_status, u.created_at, m.joined_at
             FROM members m
             JOIN users u ON m.user_id = u.id
             WHERE m.server_id = ?
@@ -224,7 +241,7 @@ async def create_role(server_id: str, data: RoleCreate):
         c = conn.cursor()
         
         # Auth
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -271,7 +288,7 @@ async def leave_server(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close() 
@@ -297,6 +314,7 @@ async def leave_server(data: dict):
              else:
                  # No other members, DELETE server
                  c.execute("DELETE FROM channel_messages WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", (server_id,))
+                 c.execute("DELETE FROM notification_settings WHERE (target_type = 'server' AND target_id = ?) OR (target_type = 'channel' AND target_id IN (SELECT id FROM channels WHERE server_id = ?))", (server_id, server_id))
                  c.execute("DELETE FROM channels WHERE server_id = ?", (server_id,))
                  c.execute("DELETE FROM user_roles WHERE server_id = ?", (server_id,))
                  c.execute("DELETE FROM roles WHERE server_id = ?", (server_id,))
@@ -322,7 +340,7 @@ async def delete_server(data: dict):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close(); return {"status":"error", "message":"Invalid token"}
@@ -335,6 +353,7 @@ async def delete_server(data: dict):
             
         # Cascade delete (Manual for now as FKs might not cascade automatically depending on sqlite config)
         c.execute("DELETE FROM channel_messages WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", (server_id,))
+        c.execute("DELETE FROM notification_settings WHERE (target_type = 'server' AND target_id = ?) OR (target_type = 'channel' AND target_id IN (SELECT id FROM channels WHERE server_id = ?))", (server_id, server_id))
         c.execute("DELETE FROM channels WHERE server_id = ?", (server_id,))
         c.execute("DELETE FROM user_roles WHERE server_id = ?", (server_id,))
         c.execute("DELETE FROM roles WHERE server_id = ?", (server_id,))
@@ -359,7 +378,7 @@ async def assign_role(server_id: str, role_id: int, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -388,6 +407,7 @@ async def assign_role(server_id: str, role_id: int, data: dict):
         conn.commit()
         conn.close()
         
+        await broadcast_lobby_update()  # the new role may unlock channels: refresh everyone's list
         return {"status": "success", "message": "Rol atandı."}
     except Exception as e:
         return safe_error(e)
@@ -402,7 +422,7 @@ async def unassign_role(server_id: str, role_id: int, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -417,6 +437,7 @@ async def unassign_role(server_id: str, role_id: int, data: dict):
         conn.commit()
         conn.close()
         
+        await enforce_room_access(server_id)  # they may have lost access to a locked channel
         return {"status": "success", "message": "Rol kaldırıldı."}
     except Exception as e:
         return safe_error(e)
@@ -430,7 +451,7 @@ async def update_role(server_id: str, role_id: int, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -472,7 +493,7 @@ async def delete_role(server_id: str, role_id: int, token: str):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -489,6 +510,7 @@ async def delete_role(server_id: str, role_id: int, token: str):
         conn.commit()
         conn.close()
         
+        await enforce_room_access(server_id)  # members of this role may lose locked channels
         return {"status": "success", "message": "Rol silindi."}
     except Exception as e:
         return safe_error(e)
@@ -505,7 +527,7 @@ async def kick_member(server_id: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -530,6 +552,7 @@ async def kick_member(server_id: str, data: dict):
         
         log_event("MOD", f"User {target_user_id} kicked from {server_id} by {user['id']}")
         create_audit_log(server_id, user['id'], "KICK", "USER", str(target_user_id), "Member kicked")
+        await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı sunucudan atıldı."}
     except Exception as e:
         return safe_error(e)
@@ -545,7 +568,7 @@ async def ban_member(server_id: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -574,6 +597,7 @@ async def ban_member(server_id: str, data: dict):
         
         log_event("MOD", f"User {target_user_id} banned from {server_id} by {user['id']} (reason: {reason})")
         create_audit_log(server_id, user['id'], "BAN", "USER", str(target_user_id), reason or "No reason")
+        await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı yasaklandı."}
     except Exception as e:
         return safe_error(e)
@@ -588,7 +612,7 @@ async def unban_member(server_id: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -614,7 +638,7 @@ async def get_bans(server_id: str, token: str):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -647,7 +671,7 @@ async def get_audit_log(server_id: str, token: str, limit: int = 50):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -686,7 +710,7 @@ async def update_server_settings(server_id: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -724,7 +748,7 @@ async def upload_server_icon(server_id: str, token: str = Form(...), file: Uploa
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -773,7 +797,7 @@ async def create_invite(server_id: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -806,7 +830,7 @@ async def list_invites(server_id: str, token: str):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -840,7 +864,7 @@ async def delete_invite(server_id: str, code: str, data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -867,7 +891,7 @@ async def get_categories(server_id: str, token: str):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         if not c.fetchone():
             conn.close()
             return {"status": "error", "message": "Invalid token"}

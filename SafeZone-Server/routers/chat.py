@@ -1,7 +1,7 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Query
 from database import get_db_connection, DB_NAME
-from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_MESSAGES, PERM_VIEW_CHANNELS, PERM_SEND_MESSAGES, PERM_ATTACH_FILES, check_channel_membership, check_server_membership, validate_upload, ALLOWED_CHAT_EXTS, safe_error
-from state import lobby, rooms, VoiceRoom, broadcast_room_update, broadcast_user_list, cache_user_status, update_cached_status, remove_cached_user
+from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_MESSAGES, PERM_VIEW_CHANNELS, PERM_SEND_MESSAGES, PERM_ATTACH_FILES, PERM_MENTION_EVERYONE, check_channel_membership, check_channel_access, check_server_membership, validate_upload, ALLOWED_CHAT_EXTS, safe_error, get_session, touch_session
+from state import lobby, rooms, VoiceRoom, broadcast_room_update, broadcast_user_list, notify_channel_message, cache_user_status, update_cached_status, remove_cached_user
 import sqlite3
 import json
 import uuid
@@ -29,7 +29,7 @@ async def get_voice_log(channel_id: str, token: str, limit: int = 50):
         conn = get_db_connection()
         c = conn.cursor()
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -37,7 +37,7 @@ async def get_voice_log(channel_id: str, token: str, limit: int = 50):
         # 2. Authorization: must have VIEW_CHANNELS permission in that server
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        if not channel or not check_permission(user['id'], channel['server_id'], PERM_VIEW_CHANNELS):
+        if not channel or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Odayı görüntüleme yetkiniz yok."}
         
@@ -53,13 +53,15 @@ async def get_voice_log(channel_id: str, token: str, limit: int = 50):
         return {"status": "error", "message": "Sunucu hatası"}
 
 @router.get("/channel/{channel_id}/messages")
-async def get_channel_messages(channel_id: str, token: str, before: int = None, limit: int = 100):
+async def get_channel_messages(channel_id: str, token: str, before: int = None, limit: int = 100, before_id: int = None):
+    # The client paginates with ?before_id=..., older code used ?before=...: accept both
+    before = before or before_id
     try:
         conn = get_db_connection()
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -67,7 +69,7 @@ async def get_channel_messages(channel_id: str, token: str, before: int = None, 
         # 2. Authorization: must have VIEW_CHANNELS permission in that server
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        if not channel or not check_permission(user['id'], channel['server_id'], PERM_VIEW_CHANNELS):
+        if not channel or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Odayı görüntüleme yetkiniz yok."}
         
@@ -79,7 +81,7 @@ async def get_channel_messages(channel_id: str, token: str, before: int = None, 
                 FROM channel_messages cm
                 JOIN users u ON cm.sender_id = u.id
                 WHERE cm.channel_id = ? AND cm.id < ?
-                ORDER BY cm.timestamp DESC
+                ORDER BY cm.timestamp DESC, cm.id DESC
                 LIMIT ?
             ''', (channel_id, before, min(limit, 100)))
         else:
@@ -89,7 +91,7 @@ async def get_channel_messages(channel_id: str, token: str, before: int = None, 
                 FROM channel_messages cm
                 JOIN users u ON cm.sender_id = u.id
                 WHERE cm.channel_id = ?
-                ORDER BY cm.timestamp DESC
+                ORDER BY cm.timestamp DESC, cm.id DESC
                 LIMIT ?
             ''', (channel_id, min(limit, 100)))
         
@@ -161,14 +163,14 @@ async def search_channel_messages(channel_id: str, token: str, q: str, limit: in
             return {"status": "error", "message": "Arama terimi en az 2 karakter olmalı"}
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        if not channel or not check_permission(user['id'], channel['server_id'], PERM_VIEW_CHANNELS):
+        if not channel or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Erişim reddedildi"}
         c.execute('''
@@ -177,7 +179,7 @@ async def search_channel_messages(channel_id: str, token: str, q: str, limit: in
             FROM channel_messages cm
             JOIN users u ON cm.sender_id = u.id
             WHERE cm.channel_id = ? AND cm.content LIKE ?
-            ORDER BY cm.timestamp DESC
+            ORDER BY cm.timestamp DESC, cm.id DESC
             LIMIT ?
         ''', (channel_id, f'%{q.strip()}%', min(limit, 50)))
         rows = c.fetchall()
@@ -197,7 +199,7 @@ async def pin_message(message_id: int, token: str, channel_id: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -209,7 +211,7 @@ async def pin_message(message_id: int, token: str, channel_id: str):
             return {"status": "error", "message": "Mesaj bulunamadı"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
         ch = c.fetchone()
-        if not ch or not check_permission(user['id'], ch['server_id'], PERM_MANAGE_MESSAGES):
+        if not ch or not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok"}
         c.execute("UPDATE channel_messages SET is_pinned = 1 WHERE id = ?", (message_id,))
@@ -224,7 +226,7 @@ async def unpin_message(message_id: int, token: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -236,7 +238,7 @@ async def unpin_message(message_id: int, token: str):
             return {"status": "error", "message": "Mesaj bulunamadı"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
         ch = c.fetchone()
-        if not ch or not check_permission(user['id'], ch['server_id'], PERM_MANAGE_MESSAGES):
+        if not ch or not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok"}
         c.execute("UPDATE channel_messages SET is_pinned = 0 WHERE id = ?", (message_id,))
@@ -251,21 +253,21 @@ async def get_pinned_messages(channel_id: str, token: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         ch = c.fetchone()
-        if not ch or not check_permission(user['id'], ch['server_id'], PERM_VIEW_CHANNELS):
+        if not ch or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Erişim reddedildi"}
         c.execute('''
             SELECT cm.id, cm.content, cm.timestamp, cm.attachment_url, cm.attachment_type, u.username as sender
             FROM channel_messages cm JOIN users u ON cm.sender_id = u.id
             WHERE cm.channel_id = ? AND cm.is_pinned = 1
-            ORDER BY cm.timestamp DESC
+            ORDER BY cm.timestamp DESC, cm.id DESC
         ''', (channel_id,))
         rows = c.fetchall()
         conn.close()
@@ -279,11 +281,16 @@ async def add_reaction(message_id: int, token: str, emoji: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
+        c.execute("SELECT channel_id FROM channel_messages WHERE id = ?", (message_id,))
+        msg = c.fetchone()
+        if not msg or not check_channel_access(user['id'], msg['channel_id']):
+            conn.close()
+            return {"status": "error", "message": "Erişim yok."}
         try:
             c.execute("INSERT INTO message_reactions (message_id, user_id, emoji) VALUES (?, ?, ?)",
                      (message_id, user['id'], emoji))
@@ -300,11 +307,16 @@ async def remove_reaction(message_id: int, token: str, emoji: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
+        c.execute("SELECT channel_id FROM channel_messages WHERE id = ?", (message_id,))
+        msg = c.fetchone()
+        if not msg or not check_channel_access(user['id'], msg['channel_id']):
+            conn.close()
+            return {"status": "error", "message": "Erişim yok."}
         c.execute("DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?",
                  (message_id, user['id'], emoji))
         conn.commit()
@@ -322,7 +334,7 @@ async def chat_upload(token: str = Form(...), file: UploadFile = File(...)):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -371,7 +383,7 @@ async def edit_message(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id, is_sysadmin FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id, is_sysadmin FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user: 
             conn.close()
@@ -430,11 +442,16 @@ async def get_message_edits(message_id: int, token: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
+        c.execute("SELECT channel_id FROM channel_messages WHERE id = ?", (message_id,))
+        msg = c.fetchone()
+        if not msg or not check_channel_access(user['id'], msg['channel_id']):
+            conn.close()
+            return {"status": "error", "message": "Erişim yok."}
         # Check table exists
         try:
             c.execute(
@@ -458,7 +475,7 @@ async def delete_message(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user: return {"status": "error"}
             
@@ -476,7 +493,7 @@ async def delete_message(data: dict):
             # Get server_id from channel
             c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
             channel = c.fetchone()
-            if not channel or not check_permission(user['id'], channel['server_id'], PERM_MANAGE_MESSAGES):
+            if not channel or not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
                 conn.close()
                 return {"status": "error", "message": "Yetkiniz yok!"}
             
@@ -591,7 +608,7 @@ async def react_to_message(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -661,7 +678,7 @@ async def pin_message(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -677,7 +694,7 @@ async def pin_message(data: dict):
         # Permission check: MANAGE_MESSAGES
         c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
         channel = c.fetchone()
-        if channel and not check_permission(user['id'], channel['server_id'], PERM_MANAGE_MESSAGES):
+        if channel and not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok!"}
         
@@ -712,7 +729,7 @@ async def pin_message_by_id(message_id: int, token: str, channel_id: str = None)
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -724,7 +741,7 @@ async def pin_message_by_id(message_id: int, token: str, channel_id: str = None)
             return {"status": "error", "message": "Message not found"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
         channel = c.fetchone()
-        if channel and not check_permission(user['id'], channel['server_id'], PERM_MANAGE_MESSAGES):
+        if channel and not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok!"}
         c.execute("UPDATE channel_messages SET is_pinned = 1 WHERE id = ?", (message_id,))
@@ -752,7 +769,7 @@ async def unpin_message_by_id(message_id: int, token: str):
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -764,7 +781,7 @@ async def unpin_message_by_id(message_id: int, token: str):
             return {"status": "error", "message": "Message not found"}
         c.execute("SELECT server_id FROM channels WHERE id = ?", (msg['channel_id'],))
         channel = c.fetchone()
-        if channel and not check_permission(user['id'], channel['server_id'], PERM_MANAGE_MESSAGES):
+        if channel and not check_channel_access(user['id'], msg['channel_id'], PERM_MANAGE_MESSAGES):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok!"}
         c.execute("UPDATE channel_messages SET is_pinned = 0 WHERE id = ?", (message_id,))
@@ -793,7 +810,7 @@ async def get_pinned_messages(channel_id: str, token: str):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -801,7 +818,7 @@ async def get_pinned_messages(channel_id: str, token: str):
         # Authorization: must have VIEW_CHANNELS permission in that server
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        if not channel or not check_permission(user['id'], channel['server_id'], PERM_VIEW_CHANNELS):
+        if not channel or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Odayı görüntüleme yetkiniz yok."}
         
@@ -810,7 +827,7 @@ async def get_pinned_messages(channel_id: str, token: str):
             FROM channel_messages cm
             JOIN users u ON cm.sender_id = u.id
             WHERE cm.channel_id = ? AND cm.is_pinned = 1
-            ORDER BY cm.timestamp DESC
+            ORDER BY cm.timestamp DESC, cm.id DESC
         ''', (channel_id,))
         
         pins = [dict(row) for row in c.fetchall()]
@@ -827,7 +844,7 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -835,7 +852,7 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
         # Authorization: must have VIEW_CHANNELS permission in that server
         c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        if not channel or not check_permission(user['id'], channel['server_id'], PERM_VIEW_CHANNELS):
+        if not channel or not check_channel_access(user['id'], channel_id):
             conn.close()
             return {"status": "error", "message": "Odayı görüntüleme yetkiniz yok."}
         
@@ -848,7 +865,7 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
             FROM channel_messages cm
             JOIN users u ON cm.sender_id = u.id
             WHERE cm.channel_id = ? AND cm.content LIKE ?
-            ORDER BY cm.timestamp DESC
+            ORDER BY cm.timestamp DESC, cm.id DESC
             LIMIT ?
         ''', (channel_id, f'%{q}%', min(limit, 50)))
         
@@ -861,42 +878,67 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
 
 # --- WebSockets ---
 
+async def _reject(websocket: WebSocket, code: int):
+    """
+    Close with an application code the client can read. Closing before accept()
+    turns into a bare HTTP 403 and the browser only sees 1006, so it can't tell
+    "session ended" (stop, log out) from "network blip" (reconnect).
+    """
+    try:
+        await websocket.accept()
+        await websocket.close(code=code)
+    except Exception:
+        pass
+
+
+def _ws_authenticate(token: str, user_id: str):
+    """
+    Who is opening this socket: a single-use WS ticket (preferred; the session token
+    then never appears in a URL) or, for older clients, the session token itself.
+    Returns (user row with id/username, session id) when it matches the claimed
+    user_id, otherwise None.
+    """
+    from routers.auth import validate_ws_ticket
+    if not token:
+        return None
+    hit = validate_ws_ticket(token)
+    if hit:
+        username, session_id = hit
+    else:
+        session = get_session(token)
+        if not session:
+            return None
+        touch_session(token)  # app start / reconnect keeps the session alive
+        session_id = session['id']
+        username = None
+    conn = get_db_connection()
+    try:
+        if username is None:
+            row = conn.execute("SELECT id, username FROM users WHERE id = ?", (session['user_id'],)).fetchone()
+        else:
+            row = conn.execute("SELECT id, username FROM users WHERE username = ?", (username,)).fetchone()
+    finally:
+        conn.close()
+    if not row or row['username'] != user_id:
+        return None
+    return row, session_id
+
+
 @router.websocket("/ws/lobby/{user_id}")
 async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(default=None)):
-    # --- AUTH: Validate via ticket-first, then token fallback ---
-    from routers.auth import validate_ws_ticket
-    authenticated = False
-    # Try ticket auth first (secure: ticket doesn't expose persistent token)
-    if token:
-        ticket_user = validate_ws_ticket(token)
-        if ticket_user and ticket_user == user_id:
-            authenticated = True
-    # Fallback: raw token auth (backward compatibility)
-    if not authenticated and token:
-        conn = get_db_connection()
-        c = conn.cursor()
-        c.execute("SELECT username FROM users WHERE token = ?", (token,))
-        db_user = c.fetchone()
-        conn.close()
-        if db_user and db_user['username'] == user_id:
-            authenticated = True
-    if not authenticated:
-        await websocket.close(code=4001)  # Unauthorized
+    # --- AUTH: WS ticket (or session token) before accepting ---
+    auth = _ws_authenticate(token, user_id)
+    if not auth:
+        await _reject(websocket, 4001)  # Unauthorized: client stops reconnecting
         log_event("SECURITY", f"WS Lobby rejected: claimed user_id={user_id}")
         return
     # Auth passed — accept connection
     await websocket.accept()
-    
-    # De-duplicate: If user already connected, remove old connection
-    if user_id in lobby.active_connections:
-        try:
-            old_ws = lobby.active_connections[user_id]
-            await old_ws.close()
-        except:
-            pass
-            
-    lobby.active_connections[user_id] = websocket
-    log_event("LOBBY", f"Lobby connection: {user_id}. Total: {len(lobby.active_connections)}")
+    _db_user, session_id = auth
+
+    # One socket per device: a second device no longer kicks the first one out
+    lobby.add(user_id, websocket, session_id)
+    log_event("LOBBY", f"Lobby connection: {user_id}. Online users: {len(lobby.online_usernames())}")
 
     # APPLY PREFERRED STATUS + POPULATE CACHE
     try:
@@ -953,10 +995,10 @@ async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(
             except Exception as e:
                 log_event("ERROR", f"Lobby msg error: {e}")
     except WebSocketDisconnect:
-        if user_id in lobby.active_connections and lobby.active_connections[user_id] == websocket:
-            del lobby.active_connections[user_id]
-        
-        # SET OFFLINE + clear cache
+        if lobby.remove(user_id, websocket) > 0:
+            return  # still connected on another device: stay online
+
+        # SET OFFLINE (last device gone)
         try:
             conn = get_db_connection()
             c = conn.cursor()
@@ -971,24 +1013,18 @@ async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(
 
 @router.websocket("/ws/room/{room_id}/{user_id}")
 async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token: str = Query(default=None)):
-    # --- AUTH: Validate via ticket-first, then token fallback ---
-    from routers.auth import validate_ws_ticket
-    authenticated = False
-    if token:
-        ticket_user = validate_ws_ticket(token)
-        if ticket_user and ticket_user == user_id:
-            authenticated = True
-    if not authenticated and token:
-        conn = get_db_connection()
-        c = conn.cursor()
-        c.execute("SELECT username FROM users WHERE token = ?", (token,))
-        db_user = c.fetchone()
-        conn.close()
-        if db_user and db_user['username'] == user_id:
-            authenticated = True
-    if not authenticated:
-        await websocket.close(code=4001)  # Unauthorized
+    # --- AUTH: WS ticket (or session token) before accepting ---
+    auth = _ws_authenticate(token, user_id)
+    if not auth:
+        await _reject(websocket, 4001)  # Unauthorized
         log_event("SECURITY", f"WS Room rejected: claimed user_id={user_id}")
+        return
+    db_user, session_id = auth
+    # Must be a member of the channel's server and, for locked channels, hold an allowed role.
+    # (Previously any logged-in user who knew a channel id could read/join it.)
+    if not check_channel_access(db_user['id'], room_id):
+        await _reject(websocket, 4003)  # Forbidden
+        log_event("SECURITY", f"WS Room rejected: {user_id} has no access to channel {room_id}")
         return
     # Auth passed — accept connection
     await websocket.accept()
@@ -1029,9 +1065,12 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
     conn_info = {
         'ws': websocket, 
         'user_id': user_id,
+        'sid': session_id,  # lets a revoked session be disconnected
         'is_muted': False,
         'is_deafened': False,
-        'is_screen_sharing': False
+        'is_screen_sharing': False,
+        'is_camera_on': False,
+        'camera_stream_id': None,  # lets peers tell the camera video from the screen share
     }
     room.active_connections.append(conn_info)
     
@@ -1204,6 +1243,11 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
         msg_id = c.lastrowid
         conn.commit()
 
+        # @everyone / @here only count when the sender has the permission
+        msg_text = data.get('text', "") or ""
+        mention_everyone = bool(chan) and bool(re.search(r'@(everyone|here)\b', msg_text)) and \
+            check_permission(user_row['id'], chan['server_id'], PERM_MENTION_EVERYONE)
+
         full_msg = {
             "type": "chat",
             "id": msg_id,
@@ -1215,7 +1259,8 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
             "attachment_name": data.get('attachment_name'),
             "reply_to_id": data.get('reply_to_id'),
             "reactions": {},
-            "is_pinned": False
+            "is_pinned": False,
+            "mention_everyone": mention_everyone
         }
 
         # Fetch reply_to context
@@ -1236,10 +1281,17 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
 
     conn.close()
 
-    if full_msg:
-        await broadcast(room, json.dumps(full_msg))
-    else:
-        await broadcast(room, json.dumps(data))
+    # Nothing is relayed for a sender we couldn't resolve (never re-broadcast raw input as chat)
+    if not full_msg:
+        return
+    await broadcast(room, json.dumps(full_msg))
+    # Tell members who are not in this channel (unread badges, @mentions).
+    # Background task so the sender is not slowed down.
+    present = {conn_info['user_id'] for conn_info in room.active_connections}
+    asyncio.create_task(notify_channel_message(
+        room_id, msg_id, user_row['username'], full_msg['text'],
+        bool(full_msg.get('attachment_url')),
+        (full_msg.get('reply_to') or {}).get('sender'), full_msg['mention_everyone'], present))
 
 
 async def _handle_typing(data: dict, room):
@@ -1248,10 +1300,13 @@ async def _handle_typing(data: dict, room):
 
 
 async def _handle_user_state(data: dict, conn_info: dict, room_id: str):
-    """Update mute/deafen/screen-share state and notify room."""
+    """Update mute/deafen/screen-share/camera state and notify room."""
     conn_info['is_muted'] = data.get("is_muted", False)
     conn_info['is_deafened'] = data.get("is_deafened", False)
     conn_info['is_screen_sharing'] = data.get("is_screen_sharing", False)
+    conn_info['is_camera_on'] = bool(data.get("is_camera_on", False))
+    cam_id = data.get("camera_stream_id")  # lets peers tell camera video from screen share
+    conn_info['camera_stream_id'] = cam_id if isinstance(cam_id, str) and 0 < len(cam_id) <= 100 else None
     await broadcast_user_list(room_id)
 
 

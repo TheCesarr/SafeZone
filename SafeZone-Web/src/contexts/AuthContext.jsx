@@ -8,7 +8,6 @@ export const AuthProvider = ({ children }) => {
 
     // Build type (client vs admin)
     const [buildType, setBuildType] = useState('client');
-    const [isCheckingAdmin, setIsCheckingAdmin] = useState(true);
     const [adminView, setAdminView] = useState(true);
 
     useEffect(() => {
@@ -17,39 +16,12 @@ export const AuthProvider = ({ children }) => {
         }
     }, []);
 
-    // Admin auto-login
-    useEffect(() => {
-        const checkAdmin = async () => {
-            if (window.SAFEZONE_API) {
-                try {
-                    await new Promise(r => setTimeout(r, 500));
-                    const type = await window.SAFEZONE_API.getBuildType();
-                    if (type === 'admin') {
-                        const secret = await window.SAFEZONE_API.getAdminSecret();
-                        if (secret) {
-                            await auth.handleAdminLogin(secret);
-                            // Force sysadmin flag as failsafe
-                            if (auth.authState.user) auth.authState.user.is_sysadmin = true;
-                        }
-                    }
-                } catch (e) {
-                    console.error('Admin check error:', e);
-                }
-            }
-            setIsCheckingAdmin(false);
-        };
-
-        if (!auth.authState.token) {
-            checkAdmin();
-        } else {
-            setIsCheckingAdmin(false);
-        }
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    // Admin builds no longer auto-login with an embedded secret: sysadmins sign in
+    // with their own account, and the server checks is_sysadmin on every admin call.
 
     const value = {
         ...auth,
         buildType,
-        isCheckingAdmin,
         adminView,
         setAdminView,
     };

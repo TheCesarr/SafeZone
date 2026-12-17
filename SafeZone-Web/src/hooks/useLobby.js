@@ -2,7 +2,10 @@ import { useState, useRef, useEffect } from 'react';
 import { getUrl, getWsTicket } from '../utils/api';
 import SoundManager from '../utils/SoundManager';
 
-export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnreadDM, onOnlineUsersUpdate) => {
+export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnreadDM, onOnlineUsersUpdate, handlers = {}) => {
+    // The socket handler is created once per connection: read the latest callbacks / DM from refs
+    const handlersRef = useRef(handlers);
+    handlersRef.current = handlers;
     const lobbyWs = useRef(null);
     const [onlineUserIds, setOnlineUserIds] = useState([]);
     const [userStatuses, setUserStatuses] = useState({});
@@ -13,6 +16,45 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
     // DM State
     const [dmHistory, setDmHistory] = useState([]);
     const [selectedDM, setSelectedDM] = useState(null);
+    const selectedDMRef = useRef(null);
+    selectedDMRef.current = selectedDM;
+    // Everyone I have DMs with, most recent first (home sidebar)
+    const [conversations, setConversations] = useState([]);
+
+    const fetchConversations = async () => {
+        if (!authState.token) return;
+        try {
+            const res = await fetch(getUrl('/dm/conversations'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: authState.token })
+            });
+            const data = await res.json();
+            if (data.status === 'success') setConversations(data.conversations || []);
+        } catch (e) { console.error(e); }
+    };
+    const fetchConversationsRef = useRef(fetchConversations);
+    fetchConversationsRef.current = fetchConversations;
+
+    // Move a conversation to the top after a message; unknown people need a refetch for their profile
+    const conversationsRef = useRef(conversations);
+    conversationsRef.current = conversations;
+    // `messageId` keeps last_id current, so a DM closed earlier reappears on a newer message
+    const bumpConversation = (username, messageId) => {
+        if (!conversationsRef.current.some(c => c.username === username)) {
+            fetchConversationsRef.current();
+            return;
+        }
+        setConversations(prev => {
+            const i = prev.findIndex(c => c.username === username);
+            if (i < 0) return prev;
+            const next = [...prev];
+            const [c] = next.splice(i, 1);
+            return [messageId != null ? { ...c, last_id: Math.max(c.last_id ?? 0, messageId) } : c, ...next];
+        });
+    };
+    const bumpRef = useRef(bumpConversation);
+    bumpRef.current = bumpConversation;
     const [dmTypingUser, setDmTypingUser] = useState(null);
     const [dmHasMore, setDmHasMore] = useState(false);
     const [dmIsLoadingMore, setDmIsLoadingMore] = useState(false);
@@ -22,16 +64,22 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
     const reconnectTimer = useRef(null);
     const reconnectDelay = useRef(1000); // starts at 1s, max 30s
     const shouldReconnect = useRef(true);
+    const connectGen = useRef(0);    // newest connectToLobby call; older ones give up
+    const revokedRef = useRef(false); // session ended: never reconnect
 
     // Connect
     const connectToLobby = async () => {
         if (!authState.token || !authState.user?.username) return;
 
-        if (lobbyWs.current) lobbyWs.current.close();
+        const gen = ++connectGen.current;
         // Get short-lived ticket instead of sending persistent token in URL
         const ticket = await getWsTicket(authState.token);
+        if (gen !== connectGen.current || !shouldReconnect.current) return; // superseded / logged out meanwhile
+        const old = lobbyWs.current;
+        if (old) { old.onclose = null; old.close(); } // a replaced socket must not schedule a reconnect
         const wsUrl = getUrl(`/ws/lobby/${authState.user.username}?token=${encodeURIComponent(ticket)}`, 'ws');
-        lobbyWs.current = new WebSocket(wsUrl);
+        const ws = new WebSocket(wsUrl);
+        lobbyWs.current = ws;
 
         lobbyWs.current.onmessage = (event) => {
             try {
@@ -70,28 +118,31 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                     setOnlineUserIds(ids);
                     setUserStatuses(prev => ({ ...prev, ...statuses }));
 
+                } else if (data.type === 'session_revoked') {
+                    // This device was logged out from another device (or the account was deleted)
+                    revokedRef.current = true;
+                    handlersRef.current.onSessionRevoked?.();
+
+                } else if (data.type === 'channel_message') {
+                    // A message in a channel we are not connected to (badges, @mentions, notifications)
+                    handlersRef.current.onChannelMessage?.(data);
+
                 } else if (data.type === 'dm_received') {
-                    if (selectedDM && selectedDM.username === data.sender) {
+                    const viewing = selectedDMRef.current?.username === data.sender;
+                    setDmTypingUser(prev => (prev === data.sender ? null : prev));
+                    if (viewing) {
                         setDmHistory(prev => [...prev, {
+                            id: data.id,
                             sender: data.sender,
                             content: data.content,
                             timestamp: data.timestamp
                         }]);
+                    } else if (onUnreadDM) {
+                        onUnreadDM(data.sender);
                     }
-                    SoundManager.playMessage(); // Notification sound
-
-                    // Desktop notification
-                    if (window.SAFEZONE_API?.notify && document.hidden) {
-                        window.SAFEZONE_API.notify(
-                            `DM - ${data.sender}`,
-                            data.content.length > 80 ? data.content.slice(0, 80) + '…' : data.content
-                        );
-                    }
-
-                    // Mark DM as unread if not currently viewing this conversation
-                    if (!selectedDM || selectedDM.username !== data.sender) {
-                        if (onUnreadDM) onUnreadDM(data.sender);
-                    }
+                    bumpRef.current(data.sender, data.id);
+                    // Sound / desktop notification, according to the user's settings
+                    handlersRef.current.onDirectMessage?.({ sender: data.sender, preview: data.content, viewing });
                 } else if (data.type === 'dm_edited') {
                     // Update the message content in DM history
                     setDmHistory(prev => prev.map(m =>
@@ -109,6 +160,9 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                     // Friend request notification
                     SoundManager.playMessage();
                     if (onFriendRequest) onFriendRequest(data.sender, data.discriminator);
+                } else if (data.type === 'friends_changed') {
+                    // Someone accepted my request
+                    handlersRef.current.onFriendsChanged?.();
                 } else if (data.type === 'pong') {
                     setPing(Date.now() - data.timestamp);
                 }
@@ -119,8 +173,16 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
         };
 
         lobbyWs.current.onclose = (event) => {
+            if (lobbyWs.current !== ws) return; // replaced by a newer socket
             console.warn(`[useLobby] Connection closed (code=${event.code}). shouldReconnect=${shouldReconnect.current}`);
+            if (event.code === 4001) {
+                // Session no longer valid (logged out elsewhere, expired, account deleted)
+                shouldReconnect.current = false;
+                if (!revokedRef.current) { revokedRef.current = true; handlersRef.current.onSessionRevoked?.(); }
+                return;
+            }
             if (!shouldReconnect.current) return;
+            clearTimeout(reconnectTimer.current);
             // Schedule reconnect with exponential backoff
             reconnectTimer.current = setTimeout(() => {
                 console.log(`[useLobby] Reconnecting after ${reconnectDelay.current}ms...`);
@@ -141,8 +203,10 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
     useEffect(() => {
         if (authState.token) {
             shouldReconnect.current = true;
+            revokedRef.current = false;
             reconnectDelay.current = 1000;
             connectToLobby();
+            fetchConversations();
             const interval = setInterval(() => {
                 if (lobbyWs.current?.readyState === WebSocket.OPEN) {
                     lobbyWs.current.send(JSON.stringify({ type: 'ping', timestamp: Date.now() }));
@@ -153,10 +217,16 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                 shouldReconnect.current = false;
                 clearInterval(interval);
                 if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
-                if (lobbyWs.current) lobbyWs.current.close();
+                // Plain counter, not a DOM ref: bumping it here is the point (cancels an in-flight connect)
+                // eslint-disable-next-line react-hooks/exhaustive-deps
+                connectGen.current++; // a ticket request still in flight must not open a socket
+                if (lobbyWs.current) { lobbyWs.current.onclose = null; lobbyWs.current.close(); lobbyWs.current = null; }
             };
         }
-    }, [authState.token]);
+        // username too: on a restored session the token is known at once but the
+        // user only arrives after /auth/verify, and connectToLobby needs both.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [authState.token, authState.user?.username]);
 
     const handleStatusChange = (newStatus) => {
         if (lobbyWs.current?.readyState === WebSocket.OPEN) {
@@ -208,8 +278,11 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
     const sendDM = (content) => {
         if (!selectedDM || !content.trim()) return;
 
-        // Optimistic
+        // Optimistic; the real id arrives with the reply so the message can be edited / deleted
+        const tempId = `tmp-${Date.now()}`;
+        const peer = selectedDM.username;
         setDmHistory(prev => [...prev, {
+            tempId,
             sender: authState.user.username,
             content: content,
             timestamp: new Date().toISOString()
@@ -220,10 +293,17 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 token: authState.token,
-                receiver_username: selectedDM.username,
+                receiver_username: peer,
                 content: content
             })
-        });
+        })
+            .then(r => r.json())
+            .then(data => {
+                if (data.status !== 'success') return;
+                if (data.id != null) setDmHistory(prev => prev.map(m => (m.tempId === tempId ? { ...m, id: data.id } : m)));
+                bumpConversation(peer, data.id);
+            })
+            .catch(e => console.error(e));
     }
 
     const deleteDM = async (msg) => {
@@ -270,6 +350,7 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
         ping,
         selectedDM, setSelectedDM,
         dmHistory, setDmHistory,
+        conversations, fetchConversations,
         dmHasMore,
         dmIsLoadingMore,
         dmTypingUser,

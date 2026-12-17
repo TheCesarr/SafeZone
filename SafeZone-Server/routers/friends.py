@@ -30,14 +30,15 @@ async def add_friend(data: dict):
         c = conn.cursor()
         
         # 1. Validate me
-        c.execute("SELECT id, username, discriminator FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id, username, discriminator FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
             
         # 2. Find friend
-        c.execute("SELECT id, username, discriminator FROM users WHERE username = ? AND discriminator = ?", (f_username, f_disc))
+        # discriminator 0000 is the "Silinmiş Kullanıcı" placeholder, never a real person
+        c.execute("SELECT id, username, discriminator FROM users WHERE username = ? AND discriminator = ? AND discriminator != '0000'", (f_username, f_disc))
         friend = c.fetchone()
         
         if not friend:
@@ -66,14 +67,11 @@ async def add_friend(data: dict):
         conn.close()
         
         # Push notification via Lobby
-        if friend['username'] in lobby.active_connections:
-             try:
-                 await lobby.active_connections[friend['username']].send_text(json.dumps({
-                     "type": "friend_request",
-                     "sender": user['username'],
-                     "discriminator": user['discriminator'] or '0001', 
-                 }))
-             except: pass
+        await lobby.send(friend['username'], json.dumps({
+            "type": "friend_request",
+            "sender": user['username'],
+            "discriminator": user['discriminator'] or '0001',
+        }))
         
         return {"status": "success", "message": "Arkadaşlık isteği gönderildi."}
     except Exception as e:
@@ -86,7 +84,7 @@ async def get_friend_requests(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user: return {"status": "error"}
         
@@ -120,7 +118,7 @@ async def respond_friend_request(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         me = c.fetchone()
         
         sender = None
@@ -177,6 +175,13 @@ async def respond_friend_request(data: dict):
             
         conn.commit()
         conn.close()
+        if action == 'accept':
+            # Let the sender's friend list update without a refresh
+            c2 = get_db_connection()
+            row = c2.execute("SELECT username FROM users WHERE id = ?", (sender['id'],)).fetchone()
+            c2.close()
+            if row:
+                await lobby.send(row['username'], json.dumps({"type": "friends_changed"}))
         return {"status": "success", "message": msg}
     except Exception as e:
         return safe_error(e)
@@ -195,7 +200,7 @@ async def remove_friend(data: dict):
         c = conn.cursor()
         
         # 1. Validate token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -233,7 +238,7 @@ async def get_friends_data(token: str):
         c = conn.cursor()
         
         # 1. Validate token
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -241,7 +246,7 @@ async def get_friends_data(token: str):
         
         # 2. Get friends
         c.execute('''
-            SELECT u.id, u.username, u.discriminator, u.display_name, u.avatar_url, u.avatar_color, u.status 
+            SELECT u.id, u.username, u.discriminator, u.display_name, u.avatar_url, u.avatar_color, u.status, u.custom_status
             FROM friends f
             JOIN users u ON f.friend_id = u.id
             WHERE f.user_id = ?
@@ -254,26 +259,27 @@ async def get_friends_data(token: str):
             
         # 3. Get Requests
         c.execute('''
-            SELECT u.username, u.discriminator
+            SELECT u.username, u.discriminator, u.display_name, u.avatar_url, u.avatar_color
             FROM friend_requests fr
             JOIN users u ON fr.sender_id = u.id
             WHERE fr.receiver_id = ?
         ''', (user['id'],))
-        
-        requests_incoming = []
-        for row in c.fetchall():
-            # Mocking ID for frontend?
-            requests_incoming.append({
-                "id": "req_" + row['username'], # Mock ID for frontend references
-                "username": row['username'], 
-                "discriminator": row['discriminator']
-            })
-            
+        requests_incoming = [{"id": "req_" + row['username'], **dict(row)} for row in c.fetchall()]
+
+        # Requests I sent that are still waiting
+        c.execute('''
+            SELECT u.username, u.discriminator, u.display_name, u.avatar_url, u.avatar_color
+            FROM friend_requests fr
+            JOIN users u ON fr.receiver_id = u.id
+            WHERE fr.sender_id = ?
+        ''', (user['id'],))
+        requests_outgoing = [{"id": "out_" + row['username'], **dict(row)} for row in c.fetchall()]
+
         conn.close()
         return {
             "status": "success", 
             "friends": friends, 
-            "requests": { "incoming": requests_incoming, "outgoing": [] }
+            "requests": { "incoming": requests_incoming, "outgoing": requests_outgoing }
         }
     except Exception as e:
         return safe_error(e)
@@ -283,7 +289,57 @@ async def list_friends(data: dict):
     # Legacy endpoint support
     return await get_friends_data(data.get('token'))
 
+@router.post("/friends/cancel")
+async def cancel_friend_request(data: dict):
+    """Withdraw a friend request I sent."""
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.get('token'),))
+        me = c.fetchone()
+        if not me:
+            conn.close()
+            return {"status": "error", "message": "Invalid token"}
+        c.execute("SELECT id FROM users WHERE username = ?", (data.get('username'),))
+        other = c.fetchone()
+        if other:
+            c.execute("DELETE FROM friend_requests WHERE sender_id = ? AND receiver_id = ?", (me['id'], other['id']))
+            conn.commit()
+        conn.close()
+        return {"status": "success", "message": "İstek geri çekildi."}
+    except Exception as e:
+        return safe_error(e)
+
 # --- DM ---
+
+@router.post("/dm/conversations")
+async def list_dm_conversations(data: dict):
+    """People I have exchanged direct messages with, most recent first."""
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.get('token'),))
+        me = c.fetchone()
+        if not me:
+            conn.close()
+            return {"status": "error", "message": "Invalid token"}
+        c.execute('''
+            SELECT u.id, u.username, u.display_name, u.discriminator, u.avatar_url, u.avatar_color,
+                   u.custom_status, MAX(m.id) AS last_id, MAX(m.timestamp) AS last_ts
+            FROM messages m
+            JOIN users u ON u.id = CASE WHEN m.sender_id = ? THEN m.receiver_id ELSE m.sender_id END
+            WHERE (m.sender_id = ? OR m.receiver_id = ?)
+              AND u.id != ?
+              AND COALESCE(u.discriminator, '') != '0000'
+            GROUP BY u.id
+            ORDER BY last_id DESC
+            LIMIT 50
+        ''', (me['id'], me['id'], me['id'], me['id']))
+        conversations = [dict(r) for r in c.fetchall()]
+        conn.close()
+        return {"status": "success", "conversations": conversations}
+    except Exception as e:
+        return safe_error(e)
 
 @router.post("/dm/send")
 async def send_dm(dm: DMSend):
@@ -292,7 +348,7 @@ async def send_dm(dm: DMSend):
         c = conn.cursor()
         
         # 1. Validate sender
-        c.execute("SELECT id, username FROM users WHERE token = ?", (dm.token,))
+        c.execute("SELECT id, username FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (dm.token,))
         sender = c.fetchone()
         if not sender:
             conn.close()
@@ -318,24 +374,21 @@ async def send_dm(dm: DMSend):
         # 4. Save message
         c.execute("INSERT INTO messages (sender_id, receiver_id, content) VALUES (?, ?, ?)", 
                   (sender['id'], receiver['id'], dm.content))
+        message_id = c.lastrowid
         conn.commit()
         conn.close()
 
         
         # 4. Real-time push via Lobby WebSocket
-        if dm.receiver_username in lobby.active_connections:
-            ws = lobby.active_connections[dm.receiver_username]
-            try:
-                await ws.send_text(json.dumps({
-                    "type": "dm_received",
-                    "sender": sender['username'],
-                    "content": dm.content,
-                    "timestamp": datetime.datetime.now().isoformat()
-                }))
-            except Exception:
-                logger.exception("send_dm WebSocket push failed")
+        await lobby.send(dm.receiver_username, json.dumps({
+            "type": "dm_received",
+            "id": message_id,
+            "sender": sender['username'],
+            "content": dm.content,
+            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")  # same UTC format as the DB
+        }))
 
-        return {"status": "success"}
+        return {"status": "success", "id": message_id}
     except Exception as e:
         return safe_error(e)
 
@@ -350,7 +403,7 @@ async def get_dm_history(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         me = c.fetchone()
         if not me: return {"status": "error"}
         
@@ -367,7 +420,7 @@ async def get_dm_history(data: dict):
                 WHERE ((m.sender_id = ? AND m.receiver_id = ?) 
                    OR (m.sender_id = ? AND m.receiver_id = ?))
                    AND m.id < ?
-                ORDER BY m.timestamp DESC
+                ORDER BY m.timestamp DESC, m.id DESC
                 LIMIT ?
             ''', (me['id'], other['id'], other['id'], me['id'], before_id, limit))
         else:
@@ -377,7 +430,7 @@ async def get_dm_history(data: dict):
                 JOIN users u ON m.sender_id = u.id
                 WHERE (m.sender_id = ? AND m.receiver_id = ?) 
                    OR (m.sender_id = ? AND m.receiver_id = ?)
-                ORDER BY m.timestamp DESC
+                ORDER BY m.timestamp DESC, m.id DESC
                 LIMIT ?
             ''', (me['id'], other['id'], other['id'], me['id'], limit))
         
@@ -410,7 +463,7 @@ async def edit_dm(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -436,14 +489,12 @@ async def edit_dm(data: dict):
         conn.close()
 
         # Broadcast dm_edited to receiver if online
-        if receiver_row and receiver_row['username'] in lobby.active_connections:
-            try:
-                await lobby.active_connections[receiver_row['username']].send_text(json.dumps({
+        if receiver_row:
+            await lobby.send(receiver_row['username'], json.dumps({
                     "type": "dm_edited",
                     "message_id": message_id,
                     "new_content": new_content
                 }))
-            except: pass
 
         return {"status": "success"}
     except Exception as e:
@@ -459,7 +510,7 @@ async def delete_dm(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -470,27 +521,25 @@ async def delete_dm(data: dict):
         if not msg or msg['sender_id'] != user['id']:
             conn.close()
             return {"status": "error", "message": "Unauthorized"}
-        
-        c.execute("DELETE FROM messages WHERE id = ?", (message_id,))
-        conn.commit()
 
-        # Get receiver username to broadcast
+        # Receiver first: once the row is gone it can't be joined any more
         c.execute('''
             SELECT u.username FROM messages m
             JOIN users u ON m.receiver_id = u.id
             WHERE m.id = ?
         ''', (message_id,))
         receiver_row = c.fetchone()
+
+        c.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+        conn.commit()
         conn.close()
 
         # Broadcast dm_deleted to receiver if online
-        if receiver_row and receiver_row['username'] in lobby.active_connections:
-            try:
-                await lobby.active_connections[receiver_row['username']].send_text(json.dumps({
+        if receiver_row:
+            await lobby.send(receiver_row['username'], json.dumps({
                     "type": "dm_deleted",
                     "message_id": message_id
                 }))
-            except: pass
 
         return {"status": "success"}
     except Exception as e:
@@ -508,7 +557,7 @@ async def dm_typing(data: dict):
 
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT username FROM users WHERE token = ?", (token,))
+        c.execute("SELECT username FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         conn.close()
 
@@ -516,13 +565,10 @@ async def dm_typing(data: dict):
             return {"status": "error", "message": "Invalid token"}
 
         # Broadcast to receiver if online
-        if receiver_username in lobby.active_connections:
-            try:
-                await lobby.active_connections[receiver_username].send_text(json.dumps({
+        await lobby.send(receiver_username, json.dumps({
                     "type": "dm_typing",
                     "sender": user['username']
                 }))
-            except: pass
 
         return {"status": "success"}
     except Exception as e:

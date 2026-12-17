@@ -1,7 +1,9 @@
+import re
 import sys
 import datetime
 import sqlite3
 import time as _time
+import secrets
 from database import get_db_connection
 from loguru import logger
 
@@ -32,6 +34,42 @@ LOG_FILE = "server_log.txt"   # kept for any code that imports this name
 
 # --- FILE UPLOAD SECURITY ---
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+# Password rule shared by register, reset and change-password.
+# bcrypt only looks at the first 72 bytes, so longer passwords are refused
+# instead of being silently cut.
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_BYTES = 72
+
+
+# Usernames: the same characters the chat's @mention pattern recognises
+# (ChatArea.jsx MENTION_SPLIT), so @username always works. Existing accounts are not touched.
+USERNAME_RE = re.compile(r"[A-Za-z0-9_ğüşöçıİĞÜŞÖÇ]{2,32}")
+RESERVED_USERNAMES = {"silinmis_kullanici", "everyone", "here"}
+
+
+def username_problem(username: str):
+    """Turkish error message if the username breaks the rule, else None."""
+    username = username or ""
+    if not 2 <= len(username) <= 32:
+        return "Kullanıcı adı 2-32 karakter olmalı."
+    if not USERNAME_RE.fullmatch(username):
+        return "Kullanıcı adında sadece harf, rakam ve _ kullanılabilir (boşluk yok)."
+    if username.lower() in RESERVED_USERNAMES:
+        return "Bu kullanıcı adı kullanılamaz."
+    return None
+
+
+def password_problem(password: str):
+    """Turkish error message if the password breaks the rule, else None."""
+    password = password or ""
+    if len(password) < MIN_PASSWORD_LEN:
+        return f"Şifre en az {MIN_PASSWORD_LEN} karakter olmalı."
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return "Şifre çok uzun (en fazla 72 bayt)."
+    if not password.strip():
+        return "Şifre sadece boşluktan oluşamaz."
+    return None
 
 # Magic bytes for allowed file types.
 # Key = canonical file type, Value = list of (offset, bytes) tuples that must match
@@ -297,11 +335,71 @@ def get_user_permissions(user_id: int, server_id: str) -> int:
         logger.exception("get_user_permissions error")
         return 0
 
+# --- SESSIONS ---------------------------------------------------------------
+# Each login creates a row in `sessions` holding only the SHA-256 of the token.
+# Every "token -> user" lookup goes through the `active_sessions` view, so an
+# expired or revoked session stops working everywhere at once.
+
+def create_session(c, user_id: int, user_agent: str = None, ip: str = None) -> str:
+    """Create a session for user_id on cursor c (caller commits) and return the raw token."""
+    from config import SESSION_TTL_DAYS
+    from database import hash_token
+    token = secrets.token_hex(32)
+    now = int(_time.time())
+    c.execute("""INSERT INTO sessions (user_id, token_hash, created_at, last_used_at, expires_at, user_agent, ip)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)""",
+              (user_id, hash_token(token), now, now, now + SESSION_TTL_DAYS * 86400,
+               (user_agent or "")[:300] or None, ip))
+    return token
+
+
+def get_session(token: str):
+    """The active session row for a raw token, or None."""
+    if not token:
+        return None
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM active_sessions WHERE token_hash = sz_hash(?)", (token,))
+    row = c.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def touch_session(token: str):
+    """Sliding expiry: push expires_at forward on use. Written at most once an hour per session."""
+    from config import SESSION_TTL_DAYS
+    if not token:
+        return
+    now = int(_time.time())
+    try:
+        conn = get_db_connection()
+        conn.execute("""UPDATE sessions SET last_used_at = ?, expires_at = ?
+                        WHERE token_hash = sz_hash(?) AND expires_at > ? AND last_used_at < ?""",
+                     (now, now + SESSION_TTL_DAYS * 86400, token, now, now - 3600))
+        conn.commit()
+        conn.close()
+    except Exception:
+        logger.exception("touch_session error")
+
+
+def purge_expired_sessions():
+    """Housekeeping: delete sessions that have expired (they already stopped working)."""
+    try:
+        conn = get_db_connection()
+        n = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (int(_time.time()),)).rowcount
+        conn.commit()
+        conn.close()
+        return n
+    except Exception:
+        logger.exception("purge_expired_sessions error")
+        return 0
+
+
 def get_user_by_token(token: str):
     """Helper to validate token and return user row."""
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE token = ?", (token,))
+    c.execute("SELECT * FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
     user = c.fetchone()
     conn.close()
     return dict(user) if user else None
@@ -329,24 +427,55 @@ def check_server_membership(user_id: int, server_id: str) -> bool:
         logger.exception("check_server_membership error")
         return False
 
-def check_channel_membership(user_id: int, channel_id: str) -> bool:
+def can_bypass_channel_locks(user_id: int, server_id: str) -> bool:
+    """Owner, SysAdmin, ADMINISTRATOR and MANAGE_CHANNELS see every channel,
+    so the people who manage locks can never lock themselves out."""
+    perms = get_user_permissions(user_id, server_id)  # ALL_PERMISSIONS for owner/sysadmin/admin
+    return bool(perms & (PERM_ADMINISTRATOR | PERM_MANAGE_CHANNELS))
+
+
+def check_channel_access(user_id: int, channel_id: str, permission: int = PERM_VIEW_CHANNELS) -> bool:
     """
-    Returns True if the user is a member of the server that owns the given channel.
-    Use this to guard any channel-specific data endpoint.
+    Single gate for anything channel-specific (read, search, pins, reactions,
+    joining the text/voice room).
+
+    1. The channel must exist and the user must have `permission` in its server
+       (this also covers membership, owner and SysAdmin).
+    2. If the channel is private (locked), the user must hold one of the roles
+       allowed into it, unless they can bypass locks (see above).
     """
     try:
         conn = get_db_connection()
         c = conn.cursor()
-        # Get the server_id this channel belongs to
-        c.execute("SELECT server_id FROM channels WHERE id = ?", (channel_id,))
+        c.execute("SELECT server_id, is_private FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
-        conn.close()
         if not channel:
+            conn.close()
             return False
-        return check_server_membership(user_id, channel['server_id'])
+        server_id = channel['server_id']
+        if not check_permission(user_id, server_id, permission):
+            conn.close()
+            return False
+        if not channel['is_private']:
+            conn.close()
+            return True
+        c.execute("""
+            SELECT 1 FROM channel_role_access cra
+            JOIN user_roles ur ON ur.role_id = cra.role_id
+            WHERE cra.channel_id = ? AND ur.user_id = ? AND ur.server_id = ?
+            LIMIT 1
+        """, (channel_id, user_id, server_id))
+        has_role = c.fetchone() is not None
+        conn.close()
+        return has_role or can_bypass_channel_locks(user_id, server_id)
     except Exception:
-        logger.exception("check_channel_membership error")
+        logger.exception("check_channel_access error")
         return False
+
+
+def check_channel_membership(user_id: int, channel_id: str) -> bool:
+    """Kept for existing callers: now also respects locked channels."""
+    return check_channel_access(user_id, channel_id, PERM_VIEW_CHANNELS)
 
 def create_audit_log(server_id: str, user_id: int, action: str, 
                      target_type: str = None, target_id: str = None, details: str = None):
