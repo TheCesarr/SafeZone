@@ -33,7 +33,8 @@ ALLOWED_ORIGINS = (
         "http://localhost",
         "http://31.57.156.201",
         "https://31.57.156.201",
-        "app://.",           # Electron renderer
+        "app://safezone",    # Electron renderer (packaged app, app:// protocol)
+        "app://.",
     ]
 )
 
