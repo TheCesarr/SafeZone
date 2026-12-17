@@ -2,7 +2,7 @@ from fastapi import APIRouter, UploadFile, File, Form
 from models import ServerCreate, ServerJoin, RoleCreate
 from database import get_db_connection
 from state import enforce_room_access, broadcast_lobby_update
-from utils import log_event, check_permission, get_user_permissions, create_audit_log, safe_error, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, check_channel_access, can_bypass_channel_locks, validate_upload, ALLOWED_IMAGE_EXTS
+from utils import log_event, check_permission, get_user_permissions, create_audit_log, safe_error, PERM_MANAGE_ROLES, PERM_KICK_MEMBERS, PERM_BAN_MEMBERS, PERM_MANAGE_CHANNELS, PERM_MANAGE_SERVER, check_server_membership, check_channel_access, can_bypass_channel_locks, validate_upload, ALLOWED_IMAGE_EXTS, get_user_by_token
 import uuid
 import secrets
 import sqlite3
@@ -277,8 +277,14 @@ async def get_server_members(server_id: str, token: str):
         return safe_error(e)
 
 @router.get("/{server_id}/roles")
-async def get_server_roles(server_id: str):
+async def get_server_roles(server_id: str, token: str = ""):
     try:
+        # Members only (it used to answer anyone, signed in or not)
+        user = get_user_by_token(token) if token else None
+        if not user:
+            return {"status": "error", "message": "Invalid token"}
+        if not check_server_membership(user['id'], server_id):
+            return {"status": "error", "message": "Erişim reddedildi."}
         conn = get_db_connection()
         c = conn.cursor()
         c.execute("SELECT * FROM roles WHERE server_id = ? ORDER BY position ASC", (server_id,))
@@ -1001,10 +1007,14 @@ async def get_categories(server_id: str, token: str):
         c = conn.cursor()
         
         c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
-        if not c.fetchone():
+        user = c.fetchone()
+        if not user:
             conn.close()
             return {"status": "error", "message": "Invalid token"}
-        
+        if not check_server_membership(user['id'], server_id):
+            conn.close()
+            return {"status": "error", "message": "Erişim reddedildi."}
+
         c.execute("SELECT * FROM categories WHERE server_id = ? ORDER BY position ASC", (server_id,))
         categories = [dict(row) for row in c.fetchall()]
         conn.close()

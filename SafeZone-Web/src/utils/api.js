@@ -82,6 +82,33 @@ export const getUrl = (endpoint, protocol = 'http') => {
     }
 }
 
+// ── Session token out of URLs ────────────────────────────────────────────────
+// Many calls still build `...?token=...` URLs. URLs end up in proxy and server logs, so
+// every request to our own server gets the token moved into the X-SafeZone-Token
+// header here, in one place (the server reads it back the same way). Requests to any
+// other host, and WebSocket tickets (single use), are left alone.
+let _fetchPatched = false;
+export function installTokenHeader() {
+    if (_fetchPatched || typeof window === 'undefined' || !window.fetch) return;
+    _fetchPatched = true;
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+        if (typeof input === 'string' && _serverBase && input.includes('token=')) {
+            try {
+                const url = new URL(input, window.location.href);
+                const token = url.searchParams.get('token');
+                if (token && url.host === new URL(`http://${_serverBase}`).host) {
+                    url.searchParams.delete('token');
+                    const headers = new Headers(init?.headers);
+                    if (!headers.has('X-SafeZone-Token')) headers.set('X-SafeZone-Token', token);
+                    return nativeFetch(url.toString(), { ...init, headers });
+                }
+            } catch { /* not a URL we can read: send it unchanged */ }
+        }
+        return nativeFetch(input, init);
+    };
+}
+
 // ── ICE servers (STUN + short-lived TURN credentials from our server) ─────────
 // TURN relays voice when two users can't connect directly (strict NAT, mobile
 // data, some home routers). Credentials expire, so they are fetched per session

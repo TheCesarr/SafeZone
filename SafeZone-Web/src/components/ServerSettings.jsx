@@ -181,7 +181,7 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged, on
     // --- ROLES ACTIONS ---
     const fetchRoles = async (targetRoleId = null) => {
         try {
-            const res = await fetch(getUrl(`/server/${server.id}/roles`));
+            const res = await fetch(getUrl(`/server/${server.id}/roles?token=${encodeURIComponent(authState.token)}`));
             const data = await res.json();
             if (data.status === 'success') {
                 const sorted = data.roles.sort((a, b) => b.position - a.position);

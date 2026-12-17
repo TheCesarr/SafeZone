@@ -19,6 +19,7 @@ import ChannelSettingsModal from './components/ChannelSettingsModal';
 import { preloadEmojiPickerWhenIdle } from './utils/lazyEmojiPicker';
 
 // Opened on demand: kept out of the startup bundle
+import ErrorBoundary from './components/ErrorBoundary';
 const ServerSettings = lazy(() => import('./components/ServerSettings'));
 const SettingsPanel = lazy(() => import('./components/SettingsPanel'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
@@ -605,6 +606,7 @@ const AppLayout = () => {
 
             {/* SETTINGS (code-split: fetched the first time it is opened) */}
             {showSettings && (
+            <ErrorBoundary title="Ayarlar açılamadı" onClose={() => setShowSettings(false)}>
             <Suspense fallback={null}>
             <SettingsPanel
                 show={showSettings}
@@ -631,9 +633,11 @@ const AppLayout = () => {
                 getFriendlyName={getFriendlyName}
             />
             </Suspense>
+            </ErrorBoundary>
             )}
 
             {showServerSettings && (
+                <ErrorBoundary title="Sunucu ayarları açılamadı" onClose={() => setShowServerSettings(false)}>
                 <Suspense fallback={null}>
                     <ServerSettings
                         server={serverData.selectedServer}
@@ -644,6 +648,7 @@ const AppLayout = () => {
                         onServerUpdated={serverData.fetchServers}
                     />
                 </Suspense>
+                </ErrorBoundary>
             )}
 
             {/* CONTEXT MENUS */}
