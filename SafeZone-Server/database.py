@@ -1,13 +1,24 @@
 import sqlite3
 import os
 import secrets
+import hashlib
 import bcrypt
 
 DB_NAME = "safezone.db"
 
+
+def hash_token(token) -> str:
+    """Session tokens are stored only as SHA-256 hashes: a leaked database copy
+    does not hand out working logins. (Tokens are 128-bit random, so no salt needed.)"""
+    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+
 def get_db_connection():
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
+    # sz_hash(?) lets SQL look a session up by the raw token the client sent:
+    #   ... FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))
+    conn.create_function("sz_hash", 1, hash_token, deterministic=True)
     # WAL mode: prevents "database is locked" errors under concurrent WebSocket writes
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")  # Safe performance boost with WAL
@@ -246,6 +257,75 @@ MIGRATIONS = [
          PRIMARY KEY (channel_id, role_id),
          FOREIGN KEY(channel_id) REFERENCES channels(id) ON DELETE CASCADE,
          FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE
+     );
+     """),
+
+    (6, "Add notification_settings table (per-user server/channel notification prefs)", """
+     CREATE TABLE IF NOT EXISTS notification_settings (
+         user_id INTEGER NOT NULL,
+         target_type TEXT NOT NULL CHECK (target_type IN ('server', 'channel')),
+         target_id TEXT NOT NULL,
+         level TEXT CHECK (level IN ('all', 'mentions', 'none')),  -- NULL = inherit (channel -> server -> 'all')
+         muted_until INTEGER,                                      -- NULL = not muted, 0 = until unmuted, else epoch ms
+         PRIMARY KEY (user_id, target_type, target_id),
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     """),
+
+    # ── v7-v11: per-device sessions with expiry (replaces the single users.token)
+    (7, "Add sessions table (one row per logged-in device, hashed token, expiry)", """
+     CREATE TABLE IF NOT EXISTS sessions (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         token_hash TEXT NOT NULL UNIQUE,
+         created_at INTEGER NOT NULL,      -- epoch seconds
+         last_used_at INTEGER NOT NULL,
+         expires_at INTEGER NOT NULL,
+         user_agent TEXT,
+         ip TEXT,
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     """),
+    (8, "Index sessions by user", """
+     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+     """),
+    (9, "Move existing logins into sessions (30 days) so nobody is logged out by the update", """
+     INSERT OR IGNORE INTO sessions (user_id, token_hash, created_at, last_used_at, expires_at, user_agent)
+     SELECT id, sz_hash(token), CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER),
+            CAST(strftime('%s','now') AS INTEGER) + 30 * 86400, NULL
+     FROM users WHERE token IS NOT NULL AND token != '';
+     """),
+    (10, "Drop plaintext tokens from users", """
+     UPDATE users SET token = NULL;
+     """),
+    (11, "active_sessions view (non-expired sessions; evaluated at query time)", """
+     CREATE VIEW IF NOT EXISTS active_sessions AS
+     SELECT * FROM sessions WHERE expires_at > CAST(strftime('%s','now') AS INTEGER);
+     """),
+
+    # ── v12: channel topic shown in the channel header
+    (12, "channels.topic", "ALTER TABLE channels ADD COLUMN topic TEXT DEFAULT '';"),
+
+    # Last message each user has read, per channel ('ch:<channel_id>') and per DM
+    # partner ('dm:<user_id>'). Unread badges survive reloads and follow the user across devices.
+    (13, "read_states",
+     """
+     CREATE TABLE IF NOT EXISTS read_states (
+         user_id INTEGER NOT NULL,
+         target TEXT NOT NULL,
+         last_read_id INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (user_id, target),
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     """),
+
+    # Each user's own order of the server rail, with folders (JSON, see routers/user.py)
+    (14, "server_layouts",
+     """
+     CREATE TABLE IF NOT EXISTS server_layouts (
+         user_id INTEGER PRIMARY KEY,
+         layout TEXT NOT NULL,
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
      );
      """),
 

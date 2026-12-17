@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 from database import get_db_connection
-from utils import get_user_by_token
+from utils import get_user_by_token, password_problem, username_problem, safe_error, log_event
+from state import revoke_session_sockets
 import datetime
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -115,22 +116,28 @@ import bcrypt
 from models import AdminUserUpdate, AdminServerUpdate
 
 @router.put("/user/{user_id}")
-def update_user(user_id: int, data: AdminUserUpdate, admin = Depends(get_current_sysadmin)):
+async def update_user(user_id: int, data: AdminUserUpdate, admin = Depends(get_current_sysadmin)):
     try:
         conn = get_db_connection()
         c = conn.cursor()
         
         # Check if user exists
-        c.execute("SELECT id FROM users WHERE id = ?", (user_id,))
-        if not c.fetchone():
+        c.execute("SELECT id, username FROM users WHERE id = ?", (user_id,))
+        target = c.fetchone()
+        if not target:
             conn.close()
             raise HTTPException(status_code=404, detail="User not found")
+        password_changed = False
         
         # Build Query
         fields = []
         values = []
         
         if data.username is not None:
+            problem = username_problem(data.username)
+            if problem:
+                conn.close()
+                return {"status": "error", "message": problem}
             fields.append("username = ?")
             values.append(data.username)
         if data.display_name is not None:
@@ -144,9 +151,14 @@ def update_user(user_id: int, data: AdminUserUpdate, admin = Depends(get_current
             fields.append("is_sysadmin = ?")
             values.append(1 if data.is_sysadmin else 0)
         if data.password is not None and len(data.password) > 0:
+            problem = password_problem(data.password)
+            if problem:
+                conn.close()
+                return {"status": "error", "message": problem}
             fields.append("password_hash = ?")
             hashed = bcrypt.hashpw(data.password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
             values.append(hashed)
+            password_changed = True
             
         if not fields:
             conn.close()
@@ -156,12 +168,24 @@ def update_user(user_id: int, data: AdminUserUpdate, admin = Depends(get_current
         query = f"UPDATE users SET {', '.join(fields)} WHERE id = ?"
         
         c.execute(query, tuple(values))
+        # A password set by an admin (e.g. recovering a taken-over account) ends
+        # every session of that user, so whoever had the old password is logged out.
+        revoked = set()
+        if password_changed:
+            c.execute("SELECT id FROM sessions WHERE user_id = ?", (user_id,))
+            revoked = {r['id'] for r in c.fetchall()}
+            c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.commit()
         conn.close()
-        
-        return {"status": "success", "message": "User updated"}
+        if revoked:
+            await revoke_session_sockets(target['username'], revoked)
+            log_event("ADMIN", f"{admin.get('username')} set a new password for user {user_id}; {len(revoked)} session(s) ended")
+
+        return {"status": "success", "message": "User updated", "sessions_ended": len(revoked)}
+    except HTTPException:
+        raise
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        return safe_error(e, "admin_update_user")
 
 @router.put("/server/{server_id}")
 def update_server(server_id: str, data: AdminServerUpdate, admin = Depends(get_current_sysadmin)):

@@ -13,8 +13,42 @@ class VoiceRoom:
         self.active_connections: List[Dict] = [] 
 
 class Lobby:
+    """
+    Lobby sockets, several per user (one per device/session).
+    Each entry remembers its session id so revoking a session can close exactly
+    that device's socket.
+    """
     def __init__(self):
-        self.active_connections: Dict[str, WebSocket] = {}
+        self.connections: Dict[str, List[Dict]] = {}  # username -> [{"ws": WebSocket, "sid": int}]
+
+    def add(self, username: str, ws: WebSocket, sid: int = None):
+        self.connections.setdefault(username, []).append({"ws": ws, "sid": sid})
+
+    def remove(self, username: str, ws: WebSocket) -> int:
+        """Remove one socket; returns how many sockets the user still has."""
+        entries = [e for e in self.connections.get(username, []) if e["ws"] is not ws]
+        if entries:
+            self.connections[username] = entries
+        else:
+            self.connections.pop(username, None)
+        return len(entries)
+
+    def is_online(self, username: str) -> bool:
+        return bool(self.connections.get(username))
+
+    def online_usernames(self) -> List[str]:
+        return [u for u, entries in self.connections.items() if entries]
+
+    async def send(self, username: str, text: str) -> bool:
+        """Send to every device of a user. True if at least one got it."""
+        delivered = False
+        for entry in list(self.connections.get(username, [])):
+            try:
+                await entry["ws"].send_text(text)
+                delivered = True
+            except Exception:
+                self.remove(username, entry["ws"])
+        return delivered
 
 # --- Global Instances ---
 # Rooms are created dynamically when users join voice channels (see chat.py room_endpoint)
@@ -26,7 +60,7 @@ lobby = Lobby()
 
 async def broadcast_room_update():
     # 1. Global Online Users
-    online_usernames = list(lobby.active_connections.keys())
+    online_usernames = lobby.online_usernames()
     
     # Fetch status for these users from DB
     users_with_status = []
@@ -54,15 +88,8 @@ async def broadcast_room_update():
         "room_details": room_details
     })
     
-    to_remove = []
-    for user_id, ws in lobby.active_connections.items():
-        try:
-            await ws.send_text(message)
-        except:
-            to_remove.append(user_id)
-    
-    for user_id in to_remove:
-        del lobby.active_connections[user_id]
+    for username in lobby.online_usernames():
+        await lobby.send(username, message)  # drops sockets that fail
 
 async def broadcast_lobby_update():
     """Broadcast server list update to all lobby users."""
@@ -80,7 +107,9 @@ async def broadcast_user_list(room_id: str):
             "uuid": conn['user_id'],
             "is_muted": conn.get('is_muted', False),
             "is_deafened": conn.get('is_deafened', False),
-            "is_screen_sharing": conn.get('is_screen_sharing', False)
+            "is_screen_sharing": conn.get('is_screen_sharing', False),
+            "is_camera_on": conn.get('is_camera_on', False),
+            "camera_stream_id": conn.get('camera_stream_id'),
         })
 
     message = { "type": "user_list", "users": users }
@@ -129,3 +158,96 @@ async def enforce_room_access(server_id: str):
             await broadcast_user_list(room_id)
     conn.close()
     await broadcast_room_update()
+
+
+_MENTION_RE = None
+
+
+async def notify_channel_message(channel_id: str, message_id: int, sender_username: str, text: str,
+                                 has_attachment: bool, reply_to_sender: str, mention_everyone: bool,
+                                 present_usernames: set):
+    """
+    Clients only hold a socket for the channel they are looking at, so without this
+    nobody hears about messages elsewhere (no unread badges, no @mention alerts).
+    Sends a small 'channel_message' event over the lobby socket to every online member
+    who can access the channel (locked channels respected) and is not already in it.
+    The client decides, from the user's notification settings, whether to badge,
+    play a sound or show a desktop notification.
+    """
+    global _MENTION_RE
+    import re
+    from utils import check_channel_access  # local import: avoid utils <-> state cycle
+    if _MENTION_RE is None:
+        _MENTION_RE = re.compile(r'@([\w.]+)')
+
+    try:
+        conn = sqlite3.connect(DB_NAME)
+        conn.row_factory = sqlite3.Row
+        c = conn.cursor()
+        c.execute("SELECT server_id, name FROM channels WHERE id = ?", (channel_id,))
+        channel = c.fetchone()
+        c.execute("SELECT id, display_name FROM users WHERE username = ?", (sender_username,))
+        sender = c.fetchone()
+        if not channel or not sender:
+            conn.close()
+            return
+        server_id = channel['server_id']
+        c.execute("""SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id
+                     WHERE m.server_id = ?""", (server_id,))
+        members = c.fetchall()
+        conn.close()
+
+        text = text or ""
+        mentioned = {m.lower() for m in _MENTION_RE.findall(text)}
+        preview = text[:120] if text else ("📎 Dosya" if has_attachment else "")
+        reply_to = (reply_to_sender or "").lower()
+
+        for m in members:
+            username = m['username']
+            if username == sender_username or username in present_usernames:
+                continue
+            if not lobby.is_online(username) or not check_channel_access(m['id'], channel_id):
+                continue
+            is_mention = mention_everyone or username.lower() in mentioned or username.lower() == reply_to
+            try:
+                await lobby.send(username, json.dumps({
+                    "type": "channel_message",
+                    "server_id": server_id,
+                    "channel_id": channel_id,
+                    "channel_name": channel['name'],
+                    "message_id": message_id,
+                    "sender": sender_username,
+                    "sender_display_name": sender['display_name'] or sender_username,
+                    "preview": preview,
+                    "mentioned": is_mention,
+                }))
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"[notify_channel_message] {e}")
+
+
+async def revoke_session_sockets(username: str, session_ids: set):
+    """
+    A session was logged out / revoked / its account deleted: close that device's
+    lobby and room sockets right away. The socket endpoints clean up after
+    themselves when the close arrives.
+    """
+    if not session_ids:
+        return
+    payload = json.dumps({"type": "session_revoked"})
+    for entry in list(lobby.connections.get(username, [])):
+        if entry["sid"] in session_ids:
+            try:
+                await entry["ws"].send_text(payload)
+                await entry["ws"].close(code=4001)
+            except Exception:
+                pass
+            lobby.remove(username, entry["ws"])
+    for room in list(rooms.values()):
+        for conn_info in list(room.active_connections):
+            if conn_info.get('user_id') == username and conn_info.get('sid') in session_ids:
+                try:
+                    await conn_info['ws'].close(code=4001)
+                except Exception:
+                    pass

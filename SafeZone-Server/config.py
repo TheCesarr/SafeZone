@@ -20,3 +20,7 @@ JWT_SECRET = os.environ.get("JWT_SECRET")  # no insecure default
 TURN_SECRET = os.environ.get("TURN_SECRET", "")
 TURN_URLS = [u.strip() for u in os.environ.get("TURN_URLS", "").split(",") if u.strip()]
 TURN_TTL_SECONDS = int(os.environ.get("TURN_TTL_SECONDS", "43200"))  # 12h
+
+# Sessions: one per logged-in device. Expires after this many days without use
+# (each use slides the expiry forward). Logging out / "log out other devices" ends them at once.
+SESSION_TTL_DAYS = int(os.environ.get("SESSION_TTL_DAYS", "30"))

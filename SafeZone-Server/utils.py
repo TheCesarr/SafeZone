@@ -1,7 +1,9 @@
+import re
 import sys
 import datetime
 import sqlite3
 import time as _time
+import secrets
 from database import get_db_connection
 from loguru import logger
 
@@ -32,6 +34,42 @@ LOG_FILE = "server_log.txt"   # kept for any code that imports this name
 
 # --- FILE UPLOAD SECURITY ---
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+# Password rule shared by register, reset and change-password.
+# bcrypt only looks at the first 72 bytes, so longer passwords are refused
+# instead of being silently cut.
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_BYTES = 72
+
+
+# Usernames: the same characters the chat's @mention pattern recognises
+# (ChatArea.jsx MENTION_SPLIT), so @username always works. Existing accounts are not touched.
+USERNAME_RE = re.compile(r"[A-Za-z0-9_ğüşöçıİĞÜŞÖÇ]{2,32}")
+RESERVED_USERNAMES = {"silinmis_kullanici", "everyone", "here"}
+
+
+def username_problem(username: str):
+    """Turkish error message if the username breaks the rule, else None."""
+    username = username or ""
+    if not 2 <= len(username) <= 32:
+        return "Kullanıcı adı 2-32 karakter olmalı."
+    if not USERNAME_RE.fullmatch(username):
+        return "Kullanıcı adında sadece harf, rakam ve _ kullanılabilir (boşluk yok)."
+    if username.lower() in RESERVED_USERNAMES:
+        return "Bu kullanıcı adı kullanılamaz."
+    return None
+
+
+def password_problem(password: str):
+    """Turkish error message if the password breaks the rule, else None."""
+    password = password or ""
+    if len(password) < MIN_PASSWORD_LEN:
+        return f"Şifre en az {MIN_PASSWORD_LEN} karakter olmalı."
+    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return "Şifre çok uzun (en fazla 72 bayt)."
+    if not password.strip():
+        return "Şifre sadece boşluktan oluşamaz."
+    return None
 
 # Magic bytes for allowed file types.
 # Key = canonical file type, Value = list of (offset, bytes) tuples that must match
@@ -286,11 +324,71 @@ def get_user_permissions(user_id: int, server_id: str) -> int:
         logger.exception("get_user_permissions error")
         return 0
 
+# --- SESSIONS ---------------------------------------------------------------
+# Each login creates a row in `sessions` holding only the SHA-256 of the token.
+# Every "token -> user" lookup goes through the `active_sessions` view, so an
+# expired or revoked session stops working everywhere at once.
+
+def create_session(c, user_id: int, user_agent: str = None, ip: str = None) -> str:
+    """Create a session for user_id on cursor c (caller commits) and return the raw token."""
+    from config import SESSION_TTL_DAYS
+    from database import hash_token
+    token = secrets.token_hex(32)
+    now = int(_time.time())
+    c.execute("""INSERT INTO sessions (user_id, token_hash, created_at, last_used_at, expires_at, user_agent, ip)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)""",
+              (user_id, hash_token(token), now, now, now + SESSION_TTL_DAYS * 86400,
+               (user_agent or "")[:300] or None, ip))
+    return token
+
+
+def get_session(token: str):
+    """The active session row for a raw token, or None."""
+    if not token:
+        return None
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM active_sessions WHERE token_hash = sz_hash(?)", (token,))
+    row = c.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def touch_session(token: str):
+    """Sliding expiry: push expires_at forward on use. Written at most once an hour per session."""
+    from config import SESSION_TTL_DAYS
+    if not token:
+        return
+    now = int(_time.time())
+    try:
+        conn = get_db_connection()
+        conn.execute("""UPDATE sessions SET last_used_at = ?, expires_at = ?
+                        WHERE token_hash = sz_hash(?) AND expires_at > ? AND last_used_at < ?""",
+                     (now, now + SESSION_TTL_DAYS * 86400, token, now, now - 3600))
+        conn.commit()
+        conn.close()
+    except Exception:
+        logger.exception("touch_session error")
+
+
+def purge_expired_sessions():
+    """Housekeeping: delete sessions that have expired (they already stopped working)."""
+    try:
+        conn = get_db_connection()
+        n = conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (int(_time.time()),)).rowcount
+        conn.commit()
+        conn.close()
+        return n
+    except Exception:
+        logger.exception("purge_expired_sessions error")
+        return 0
+
+
 def get_user_by_token(token: str):
     """Helper to validate token and return user row."""
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE token = ?", (token,))
+    c.execute("SELECT * FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
     user = c.fetchone()
     conn.close()
     return dict(user) if user else None

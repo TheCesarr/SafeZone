@@ -30,6 +30,21 @@ init_db()
 from database import init_admin
 init_admin()
 
+# Expired sessions already stop working (active_sessions view); this just keeps
+# the table small. Once at start-up, then daily.
+import asyncio
+from utils import purge_expired_sessions
+purge_expired_sessions()
+
+
+@app.on_event("startup")
+async def _schedule_session_purge():
+    async def loop():
+        while True:
+            await asyncio.sleep(24 * 3600)
+            purge_expired_sessions()
+    asyncio.create_task(loop())
+
 # Include Routers
 app.include_router(auth.router)
 app.include_router(server.router)

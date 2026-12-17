@@ -15,7 +15,7 @@ async def create_channel(data: ChannelCreate):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -54,7 +54,7 @@ async def rename_channel(data: ChannelRename):
         c = conn.cursor()
         
         # 1. Validate Token
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -72,7 +72,13 @@ async def rename_channel(data: ChannelRename):
              conn.close()
              return {"status": "error", "message": "Yetkiniz yok! (Kanalları Yönet)"}
         
-        c.execute("UPDATE channels SET name = ? WHERE id = ?", (data.new_name, data.channel_id))
+        new_name = (data.new_name or '').strip()[:100]
+        if not new_name:
+            conn.close()
+            return {"status": "error", "message": "Kanal adı boş olamaz."}
+        c.execute("UPDATE channels SET name = ? WHERE id = ?", (new_name, data.channel_id))
+        if data.topic is not None:
+            c.execute("UPDATE channels SET topic = ? WHERE id = ?", (data.topic.strip()[:1024], data.channel_id))
         conn.commit()
         conn.close()
         
@@ -87,7 +93,7 @@ async def delete_channel(data: ChannelDelete):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user: conn.close(); return {"status":"error", "message":"Invalid token"}
         
@@ -99,6 +105,7 @@ async def delete_channel(data: ChannelDelete):
             conn.close(); return {"status":"error", "message":"Yetkiniz yok! (Kanalları Yönet)"}
             
         c.execute("DELETE FROM channel_messages WHERE channel_id = ?", (data.channel_id,))
+        c.execute("DELETE FROM notification_settings WHERE target_type = 'channel' AND target_id = ?", (data.channel_id,))
         c.execute("DELETE FROM channels WHERE id = ?", (data.channel_id,))
         conn.commit()
         conn.close()
@@ -118,7 +125,7 @@ async def set_channel_permissions(data: ChannelPermissions):
         conn = get_db_connection()
         c = conn.cursor()
 
-        c.execute("SELECT id FROM users WHERE token = ?", (data.token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (data.token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -175,7 +182,7 @@ async def create_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -214,7 +221,7 @@ async def rename_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -249,7 +256,7 @@ async def delete_category(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
@@ -287,7 +294,7 @@ async def reorder_channels(data: dict):
         conn = get_db_connection()
         c = conn.cursor()
         
-        c.execute("SELECT id FROM users WHERE token = ?", (token,))
+        c.execute("SELECT id FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         if not user:
             conn.close()
