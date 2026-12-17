@@ -50,7 +50,7 @@ const AppRoot = () => {
                                 <input type="text" maxLength="4" value={authInput.recovery_pin} onChange={e => setAuthInput({ ...authInput, recovery_pin: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                             <div style={{ marginBottom: 20 }}>
-                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>YENİ ŞİFRE</label>
+                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>YENİ ŞİFRE <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· en az 8 karakter</span></label>
                                 <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                         </>
@@ -76,7 +76,7 @@ const AppRoot = () => {
                                 <input type="email" value={authInput.email} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
-                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>KULLANICI ADI (*)</label>
+                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>KULLANICI ADI (*) <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· harf, rakam, _ (2-32)</span></label>
                                 <input type="text" value={authInput.username} onChange={e => setAuthInput({ ...authInput, username: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
@@ -84,7 +84,7 @@ const AppRoot = () => {
                                 <input type="text" value={authInput.display_name} onChange={e => setAuthInput({ ...authInput, display_name: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
-                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>ŞİFRE (*)</label>
+                                <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>ŞİFRE (*) <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· en az 8 karakter</span></label>
                                 <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
                             </div>
                             <div style={{ marginBottom: 20 }}>

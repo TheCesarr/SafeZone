@@ -27,6 +27,13 @@ export default defineConfig([
     },
   },
   {
+    // Each context module exports its Provider together with its use…Context hook (and
+    // ChatContext its shared socket refs). Editing one does a full reload instead of a
+    // hot swap, which is fine for these rarely-touched files.
+    files: ['src/contexts/**/*.jsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
+  {
     // Electron main/preload and build scripts run in Node, not the browser
     files: ['electron/**/*.cjs', '*.cjs'],
     languageOptions: {

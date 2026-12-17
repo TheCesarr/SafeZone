@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { getUrl } from '../utils/api';
 import { useToast } from '../hooks/useToast';
+import { ChartColumn, LogIn, Pencil, RotateCcw, Server, ShieldCheck, Trash2, Users } from 'lucide-react';
 
-const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToClient }) => {
+const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient }) => {
     const [activeTab, setActiveTab] = useState('overview'); // overview, users, servers
     const [stats, setStats] = useState({ users: '-', servers: '-', total_servers: '-' });
     const [users, setUsers] = useState([]);
@@ -110,8 +111,11 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
         if (!body.password) delete body.password; // Don't send empty password
 
         const res = await fetchAPI(`/admin/user/${editingUser.id}`, 'PUT', body);
-        if (res) {
-            showToast(res.message, 'success');
+        if (res?.status === 'error') {
+            // e.g. the password rule: keep the dialog open so it can be fixed
+            showToast(res.message || 'Kaydedilemedi.', 'error');
+        } else if (res) {
+            showToast(res.sessions_ended ? `Kullanıcı güncellendi, ${res.sessions_ended} oturumu kapatıldı.` : 'Kullanıcı güncellendi.', 'success');
             fetchUsers();
             closeModals();
         }
@@ -131,6 +135,8 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
         if (activeTab === 'overview') fetchStats();
         if (activeTab === 'users') fetchUsers();
         if (activeTab === 'servers') fetchServers();
+        // Loads when a tab is opened; the fetchers are re-created each render and would loop
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeTab]);
 
     // Styles
@@ -260,21 +266,21 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
                                                             style={{ ...buttonStyle, background: '#4f545c' }}
                                                             title="Düzenle"
                                                         >
-                                                            ✏️
+                                                            <Pencil size={14} aria-hidden="true" />
                                                         </button>
                                                         <button
                                                             onClick={() => handleJoinClick(s.id)}
                                                             style={{ ...buttonStyle, background: '#5865F2' }}
                                                             title="Katıl"
                                                         >
-                                                            🔗
+                                                            <LogIn size={14} aria-hidden="true" />
                                                         </button>
                                                         <button
                                                             onClick={() => handleSoftDelete(s.id)}
                                                             style={{ ...buttonStyle, background: isDeleted ? '#3BA55C' : '#ED4245' }}
                                                             title={isDeleted ? "Geri Yükle" : "Sil (Soft)"}
                                                         >
-                                                            {isDeleted ? '♻️' : '🗑️'}
+                                                            {isDeleted ? <RotateCcw size={14} aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
                                                         </button>
                                                     </div>
                                                 </td>
@@ -297,15 +303,15 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
             <div style={{ width: 250, background: '#2f3136', display: 'flex', flexDirection: 'column' }}>
                 <div style={{ padding: 20, borderBottom: '1px solid #202225' }}>
                     <h1 style={{ fontSize: 18, fontWeight: 'bold', color: '#ed4245', display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span>🛡️</span> SafeZone
+                        <ShieldCheck size={20} aria-hidden="true" /> SafeZone
                     </h1>
                     <p style={{ fontSize: 12, color: '#b9bbbe', marginTop: 5 }}>Admin Paneli v{__APP_VERSION__}</p>
                 </div>
 
                 <div style={{ flex: 1, padding: 10 }}>
-                    <div onClick={() => setActiveTab('overview')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'overview' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'overview' ? '#fff' : '#b9bbbe' }}>📊 Özet</div>
-                    <div onClick={() => setActiveTab('users')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'users' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'users' ? '#fff' : '#b9bbbe' }}>👥 Kullanıcılar</div>
-                    <div onClick={() => setActiveTab('servers')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'servers' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'servers' ? '#fff' : '#b9bbbe' }}>🖥️ Sunucular</div>
+                    <div onClick={() => setActiveTab('overview')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'overview' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'overview' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ChartColumn size={16} aria-hidden="true" /> Özet</span></div>
+                    <div onClick={() => setActiveTab('users')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'users' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'users' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Users size={16} aria-hidden="true" /> Kullanıcılar</span></div>
+                    <div onClick={() => setActiveTab('servers')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'servers' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'servers' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Server size={16} aria-hidden="true" /> Sunucular</span></div>
                 </div>
 
                 <div style={{ padding: 20, borderTop: '1px solid #202225' }}>
@@ -348,7 +354,7 @@ const AdminDashboard = ({ authState, onLogout, colors, onJoinServer, onSwitchToC
                             <input value={editForm.email || ''} onChange={e => setEditForm({ ...editForm, email: e.target.value })} style={{ width: '100%', padding: 10, background: '#202225', border: 'none', color: '#fff', borderRadius: 4 }} />
                         </div>
                         <div style={{ marginBottom: 15 }}>
-                            <label style={{ display: 'block', fontSize: 12, marginBottom: 5, color: '#b9bbbe' }}>Şifre (Değiştirmek için doldur)</label>
+                            <label style={{ display: 'block', fontSize: 12, marginBottom: 5, color: '#b9bbbe' }}>Şifre (Değiştirmek için doldur · en az 8 karakter · kullanıcının tüm oturumları kapanır)</label>
                             <input type="password" value={editForm.password || ''} onChange={e => setEditForm({ ...editForm, password: e.target.value })} style={{ width: '100%', padding: 10, background: '#202225', border: 'none', color: '#fff', borderRadius: 4 }} placeholder="Boş bırakırsan değişmez" />
                         </div>
                         <div style={{ marginBottom: 20 }}>

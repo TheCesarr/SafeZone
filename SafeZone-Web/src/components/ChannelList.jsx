@@ -1,50 +1,51 @@
 import React from 'react';
+import { BellOff, ChevronDown, Hash, HeadphoneOff, Lock, MicOff, MonitorUp, Plus, Settings, UserPlus, Video, Volume2, X } from 'lucide-react';
+import { getUrl } from '../utils/api';
+import HomeSidebar from './HomeSidebar';
 import UserFooter from './UserFooter';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
 import toast from '../utils/toast';
+import { useUIContext } from '../contexts/UIContext';
+import { useNotificationContext } from '../contexts/NotificationContext';
 
 // Collapsible category section for channels
-const CategorySection = ({ label, channels, colors, unreadChannels, renderChannelItem }) => {
+const CategorySection = ({ label, channels, colors, unreadChannels, renderChannelItem, onAdd, addLabel }) => {
     const [collapsed, setCollapsed] = React.useState(false);
     const hasUnread = channels.some(ch => unreadChannels?.has(ch.id));
 
     return (
         <div style={{ marginBottom: '4px' }}>
             {/* Category Header */}
-            <div
-                onClick={() => setCollapsed(c => !c)}
-                style={{
-                    display: 'flex', alignItems: 'center', gap: '4px',
-                    padding: '12px 4px 4px 4px',
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                    color: colors?.textMuted || '#888',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    letterSpacing: '0.04em',
-                    textTransform: 'uppercase',
-                }}
-                onMouseEnter={e => e.currentTarget.style.color = colors?.text || '#ccc'}
-                onMouseLeave={e => e.currentTarget.style.color = colors?.textMuted || '#888'}
-            >
-                {/* Chevron */}
-                <span style={{
-                    display: 'inline-block',
-                    fontSize: '9px',
-                    transition: 'transform 0.2s cubic-bezier(0.4,0,0.2,1)',
-                    transform: collapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
-                    marginRight: '2px',
-                    lineHeight: 1,
-                }}>▾</span>
-                <span style={{ flex: 1 }}>{label}</span>
-                {/* Unread dot when collapsed */}
-                {collapsed && hasUnread && (
-                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#ED4245', display: 'inline-block', flexShrink: 0 }} />
+            <div className="sz-category" style={{ color: colors.textMuted }}>
+                <button
+                    type="button"
+                    className="sz-category-toggle"
+                    aria-expanded={!collapsed}
+                    onClick={() => setCollapsed(c => !c)}
+                >
+                    <ChevronDown size={12} strokeWidth={2.5} aria-hidden="true" style={{
+                        transition: 'transform 0.2s cubic-bezier(0.4,0,0.2,1)',
+                        transform: collapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
+                        flexShrink: 0,
+                    }} />
+                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>{label}</span>
+                    {/* Unread dot when collapsed */}
+                    {collapsed && hasUnread && (
+                        <span aria-label="okunmamış" style={{ width: '7px', height: '7px', borderRadius: '50%', background: colors.text, display: 'inline-block', flexShrink: 0 }} />
+                    )}
+                </button>
+                {onAdd && (
+                    <button type="button" className="sz-category-add" title={addLabel} aria-label={addLabel} onClick={onAdd}>
+                        <Plus size={16} aria-hidden="true" />
+                    </button>
                 )}
             </div>
             {/* Channels */}
+            {/* Reaches 8px further left so the unread pill at the sidebar edge isn't clipped */}
             <div style={{
                 overflow: 'hidden',
+                margin: '0 0 0 -8px',
+                padding: '0 0 0 8px',
                 maxHeight: collapsed ? '0px' : '9999px',
                 transition: 'max-height 0.22s cubic-bezier(0.4,0,0.2,1)',
             }}>
@@ -62,14 +63,9 @@ const ChannelList = ({
     friendRequests,
     friends,
     onlineUserIds,
-    handleRespondRequest,
-    setShowAddFriend,
     handleStartDM,
-    handleRemoveFriend,
     selectedServer,
-    handleServerSettings,
     serverMembers,
-    setShowChannelCreateModal,
     handleChannelClick,
     setContextMenu,
     handleUserContextMenu,
@@ -84,6 +80,7 @@ const ChannelList = ({
     isDeafened,
     isNoiseCancelled,
     isScreenSharing,
+    isCameraOn = false,
     ping,
     onDisconnect,
     onToggleMute,
@@ -95,216 +92,166 @@ const ChannelList = ({
     userStatuses,
     unreadChannels, // Set<channelId>
     unreadDMs, // Set<username>
+    serverMenuOpen = false, // the server-name drop-down is open
+    onCreateChannel, // (type) => open the create-channel dialog
+    onEditChannel, // (channel) => open channel settings
+    conversations = [], // DM partners, most recent first
+    selectedDM = null,
+    onOpenFriends, // show the Friends page on home
     children
 }) => {
+    const { unread } = useUIContext();
+    const { getTargetState } = useNotificationContext();
     return (
-        <div style={{ width: `${width}px`, flexShrink: 0, background: colors.sidebar, backdropFilter: 'blur(20px) saturate(180%)', display: 'flex', flexDirection: 'column', borderRight: `1px solid ${colors.border}`, position: 'relative', order: 2 }}>
+        <div style={{ width: `${width}px`, flexShrink: 0, background: colors.sidebar, display: 'flex', flexDirection: 'column', position: 'relative', order: 2 }}>
             {showFriendsList ? (
-                <>
-                    <div style={{ padding: '20px', borderBottom: `1px solid ${colors.border}`, fontWeight: 'bold', fontSize: '16px', background: colors.cardHover, color: colors.text }}>
-                        Arkadaşlar
-                    </div>
-
-                    {/* PENDING REQUESTS SECTION */}
-                    {friendRequests.length > 0 && (
-                        <div style={{ padding: '10px', background: 'rgba(255, 255, 255, 0.05)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.1)', margin: '10px', borderRadius: '8px', boxShadow: '0 4px 16px 0 rgba(0, 0, 0, 0.2)' }}>
-                            <div style={{ fontSize: '12px', fontWeight: 'bold', color: colors?.textMuted || '#aaa', marginBottom: '8px' }}>GELEN İSTEKLER ({friendRequests.length})</div>
-                            {friendRequests.map(req => (
-                                <div key={req.username} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <div style={{ width: '24px', height: '24px', borderRadius: '50%', backgroundColor: '#555', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px' }}>
-                                            {req.username.slice(0, 2).toUpperCase()}
-                                        </div>
-                                        <span style={{ fontSize: '12px', color: colors?.text || '#fff' }}>{req.username}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', gap: '5px' }}>
-                                        <button onClick={() => handleRespondRequest(req.username, 'accept')} style={{ border: 'none', background: '#34C759', color: '#fff', borderRadius: '3px', cursor: 'pointer', padding: '2px 6px' }}>✓</button>
-                                        <button onClick={() => handleRespondRequest(req.username, 'reject')} style={{ border: 'none', background: '#f04747', color: '#fff', borderRadius: '3px', cursor: 'pointer', padding: '2px 6px' }}>✕</button>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-
-                    <div style={{ flexGrow: 1, padding: '10px', overflowY: 'auto' }}>
-                        <div
-                            onClick={() => setShowAddFriend(true)}
-                            style={{
-                                padding: '12px',
-                                marginBottom: '8px',
-                                borderRadius: '6px',
-                                backgroundColor: '#34C759',
-                                color: '#fff',
-                                cursor: 'pointer',
-                                textAlign: 'center',
-                                fontWeight: 'bold'
-                            }}
-                        >
-                            + Arkadaş Ekle
-                        </div>
-
-                        {friends.length === 0 ? (
-                            <div style={{ padding: '20px', color: colors?.textMuted || '#666', textAlign: 'center' }}>
-                                <p>Henüz arkadaşın yok!</p>
-                                <p style={{ fontSize: '12px' }}>Arkadaş ekle butonuna tıkla.</p>
-                            </div>
-                        ) : (
-                            friends.map(friend => (
-                                <div key={friend.username} style={{ padding: '10px', marginBottom: '2px', borderRadius: '6px', background: 'rgba(255, 255, 255, 0.05)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.05)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', transition: 'all 0.2s' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <div style={{ width: '32px', height: '32px', borderRadius: '50%', backgroundColor: '#5865F2', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
-                                            {unreadDMs?.has(friend.username) && <div style={{ position: 'absolute', top: -2, right: -2, width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#ED4245', border: '2px solid #2f3136' }}></div>}
-                                            {friend.username.slice(0, 2).toUpperCase()}
-                                            {onlineUserIds.includes(friend.username) && (
-                                                <div style={{
-                                                    width: '10px',
-                                                    height: '10px',
-                                                    borderRadius: '50%',
-                                                    backgroundColor: userStatuses?.[friend.username] === 'idle' ? '#FAA61A' :
-                                                        (userStatuses?.[friend.username] === 'dnd' ? '#ED4245' :
-                                                            (userStatuses?.[friend.username] === 'invisible' ? '#747F8D' : '#34C759')),
-                                                    position: 'absolute',
-                                                    bottom: '-2px',
-                                                    right: '-2px',
-                                                    border: '2px solid #1e1e1e'
-                                                }}></div>
-                                            )}
-                                        </div>
-                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                            <span style={{ fontWeight: onlineUserIds.includes(friend.username) ? 'bold' : 'normal', color: onlineUserIds.includes(friend.username) ? (colors?.text || '#fff') : (colors?.textMuted || '#aaa') }}>
-                                                {friend.display_name || friend.username}
-                                            </span>
-                                            <span style={{ fontSize: '10px', color: colors?.textMuted || '#666' }}>#{friend.discriminator}</span>
-                                        </div>
-                                    </div>
-                                    <div style={{ display: 'flex', gap: '5px' }}>
-                                        <button
-                                            onClick={() => handleStartDM(friend)}
-                                            style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '14px' }}
-                                            title="Mesaj Gönder"
-                                        >
-                                            💬
-                                        </button>
-                                        <button
-                                            onClick={() => handleRemoveFriend(friend.username)}
-                                            style={{ background: 'none', border: 'none', color: '#f04747', cursor: 'pointer', fontSize: '14px' }}
-                                            title="Arkadaşı Kaldır"
-                                        >
-                                            ❌
-                                        </button>
-                                    </div>
-                                </div>
-                            ))
-                        )}
-                    </div>
-                </>
+                <HomeSidebar
+                    friends={friends}
+                    conversations={conversations}
+                    selectedDM={selectedDM}
+                    onlineUserIds={onlineUserIds}
+                    userStatuses={userStatuses}
+                    unreadDMs={unreadDMs}
+                    incomingRequestCount={friendRequests.length}
+                    onOpenFriends={onOpenFriends}
+                    onOpenDM={handleStartDM}
+                    onUserContextMenu={handleUserContextMenu}
+                />
             ) : selectedServer ? (
                 <>
-                    <div style={{ padding: '20px', borderBottom: `1px solid ${colors?.border || '#222'}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', height: '57px', boxSizing: 'border-box' }}>
-                        <div style={{ overflow: 'hidden' }}>
-                            <div style={{ fontWeight: 'bold', fontSize: '16px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: colors?.text || '#fff' }}>{selectedServer.name}</div>
-                            <div style={{ fontSize: '10px', color: colors?.textMuted || '#666', marginTop: '4px' }}>CODE: {selectedServer.invite_code}</div>
-                        </div>
-                        <div style={{ display: 'flex', gap: '5px' }}>
-                            {hasPermission(selectedServer.my_permissions, PERMISSIONS.MANAGE_SERVER) && (
-                                <button
-                                    onClick={handleServerSettings}
-                                    title="Sunucu Ayarları (Roller)"
-                                    style={{ background: 'none', border: 'none', color: colors?.textMuted || '#b9bbbe', fontSize: '16px', cursor: 'pointer', padding: '5px' }}
-                                >
-                                    ⚙️
-                                </button>
-                            )}
-                            {hasPermission(selectedServer.my_permissions, PERMISSIONS.MANAGE_CHANNELS) && (
-                                <button
-                                    onClick={() => setShowChannelCreateModal(true)}
-                                    title="Kanal Ekle"
-                                    style={{ background: 'none', border: 'none', color: '#34C759', fontSize: '20px', cursor: 'pointer', padding: '5px' }}
-                                >
-                                    +
-                                </button>
-                            )}
-                        </div>
-                    </div>
+                    <button
+                        type="button"
+                        className={`sz-server-header${serverMenuOpen ? ' is-open' : ''}`}
+                        aria-haspopup="menu"
+                        aria-expanded={serverMenuOpen}
+                        style={{ boxShadow: `0 1px 0 ${colors.divider}, 0 2px 2px rgba(0,0,0,0.06)` }}
+                        onClick={(e) => {
+                            // stop the document "click closes menus" listener from closing it right away
+                            e.stopPropagation();
+                            if (serverMenuOpen) { setContextMenu(null); return; }
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setContextMenu({ x: r.left + 8, y: r.bottom + 8, width: Math.max(200, r.width - 16), serverId: selectedServer.id, fromHeader: true });
+                        }}
+                    >
+                        <span style={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: '15px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: colors.text, textAlign: 'left' }}>{selectedServer.name}</span>
+                        {serverMenuOpen
+                            ? <X size={18} aria-hidden="true" style={{ flexShrink: 0, color: colors.text }} />
+                            : <ChevronDown size={18} aria-hidden="true" style={{ flexShrink: 0, color: colors.text }} />}
+                    </button>
 
-                    <div style={{ flexGrow: 1, padding: '8px', overflowY: 'auto' }}>
+                    <div style={{ flexGrow: 1, padding: '8px 8px 8px 8px', overflowY: 'auto', overflowX: 'hidden' }}>
                         {(() => {
                             const textChannels = selectedServer.channels?.filter(ch => ch.type !== 'voice' && (selectedServer.my_permissions === undefined || hasPermission(selectedServer.my_permissions, PERMISSIONS.VIEW_CHANNELS))) || [];
                             const voiceChannels = selectedServer.channels?.filter(ch => ch.type === 'voice' && (selectedServer.my_permissions === undefined || hasPermission(selectedServer.my_permissions, PERMISSIONS.VIEW_CHANNELS))) || [];
 
+                            const canCreate = !!onCreateChannel && hasPermission(selectedServer.my_permissions, PERMISSIONS.MANAGE_CHANNELS);
+
                             const renderChannelItem = (ch) => {
                                 const isActive = selectedChannel?.id === ch.id;
                                 const isVoiceActive = activeVoiceChannel?.id === ch.id;
-                                const hasUnread = unreadChannels?.has(ch.id);
-                                const unreadCount = typeof unreadChannels?.get === 'function' ? unreadChannels.get(ch.id) : 1;
+                                // Muted channels: no bold "unread" state, dimmed; @mentions still get the red badge
+                                const isMuted = getTargetState(selectedServer.id, ch.id).muted;
+                                const hasUnread = !isMuted && unreadChannels?.has(ch.id);
+                                const mentionCount = unread.getMentionCount(ch.id);
+
+                                const canManageChannels = hasPermission(selectedServer.my_permissions, PERMISSIONS.MANAGE_CHANNELS);
+                                const openChannel = () => {
+                                    if (ch.type === 'voice') {
+                                        const canConnect = selectedServer.my_permissions !== undefined ? hasPermission(selectedServer.my_permissions, PERMISSIONS.CONNECT_VOICE) : true;
+                                        if (!canConnect) { toast.error('Ses odasına bağlanma yetkin yok.'); return; }
+                                    }
+                                    handleChannelClick(ch);
+                                };
+                                const voiceUsers = ch.type === 'voice' ? (roomDetails[ch.id] || []) : [];
 
                                 return (
                                     <div key={ch.id}>
                                         <div
-                                            onClick={() => {
-                                                if (ch.type === 'voice') {
-                                                    const canConnect = selectedServer.my_permissions !== undefined ? hasPermission(selectedServer.my_permissions, PERMISSIONS.CONNECT_VOICE) : true;
-                                                    if (!canConnect) { alert("Ses odasına bağlanma yetkiniz yok."); return; }
-                                                }
-                                                handleChannelClick(ch);
-                                            }}
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-current={isActive ? 'page' : undefined}
+                                            aria-label={`${ch.name} (${ch.type === 'voice' ? 'ses kanalı' : 'metin kanalı'})${hasUnread ? ', okunmamış' : ''}`}
+                                            className={`sz-channel-row${isActive ? ' is-active' : ''}${hasUnread ? ' is-unread' : ''}${isMuted ? ' is-muted' : ''}${isVoiceActive ? ' is-connected' : ''}`}
+                                            onClick={openChannel}
+                                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openChannel(); } }}
                                             onContextMenu={(e) => {
                                                 e.preventDefault();
                                                 setContextMenu({ x: e.clientX, y: e.clientY, channelId: ch.id, channel: ch });
                                             }}
-                                            style={{
-                                                padding: '6px 10px',
-                                                marginBottom: '1px',
-                                                borderRadius: '6px',
-                                                backgroundColor: isActive ? (colors?.cardHover || 'rgba(255,255,255,0.1)') : 'transparent',
-                                                color: isActive ? (colors?.text || '#fff') : isVoiceActive ? '#34C759' : (colors?.textMuted || '#888'),
-                                                cursor: 'pointer',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: '8px',
-                                                overflow: 'hidden',
-                                                transition: 'background 0.12s, color 0.12s',
-                                                fontWeight: hasUnread ? 700 : isActive ? 600 : 400,
-                                            }}
-                                            onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = colors?.cardHover || 'rgba(255,255,255,0.06)'; }}
-                                            onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = 'transparent'; }}
                                         >
-                                            <span style={{ flexShrink: 0, opacity: isActive || isVoiceActive ? 1 : 0.7 }}>{ch.type === 'voice' ? '🔊' : '#'}</span>
-                                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, fontSize: '14px', color: hasUnread ? (colors?.text || '#fff') : 'inherit' }}>{ch.name}</span>
+                                            {/* White pill at the sidebar edge: new messages here */}
+                                            {hasUnread && !isActive && <span className="sz-unread-pill" aria-hidden="true" />}
+                                            {ch.type === 'voice'
+                                                ? <Volume2 size={20} aria-hidden="true" className="sz-channel-icon" />
+                                                : <Hash size={20} aria-hidden="true" className="sz-channel-icon" />}
+                                            <span className="sz-channel-name">{ch.name}</span>
                                             {ch.is_private && (
-                                                <span title="Kilitli kanal: sadece izin verilen roller görebilir" aria-label="Kilitli kanal" style={{ flexShrink: 0, fontSize: '11px', opacity: 0.75 }}>🔒</span>
+                                                <span title="Kilitli kanal: sadece izin verilen roller görebilir" aria-label="Kilitli kanal" className="sz-channel-flag"><Lock size={13} aria-hidden="true" /></span>
                                             )}
-                                            {hasUnread && (
-                                                <div style={{ minWidth: '18px', height: '18px', borderRadius: '9px', backgroundColor: '#ED4245', color: '#fff', fontSize: '11px', fontWeight: 'bold', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 4px', flexShrink: 0 }}>
-                                                    {unreadCount > 99 ? '99+' : unreadCount}
-                                                </div>
+                                            {isMuted && (
+                                                <span title="Sessizde" aria-label="Sessizde" className="sz-channel-flag"><BellOff size={13} aria-hidden="true" /></span>
+                                            )}
+                                            {/* Shown on hover / for the open channel */}
+                                            <span className="sz-channel-actions">
+                                                <button
+                                                    type="button"
+                                                    className="sz-channel-action"
+                                                    title="Davet Oluştur"
+                                                    aria-label="Davet kodunu kopyala"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (!selectedServer.invite_code) return;
+                                                        navigator.clipboard.writeText(selectedServer.invite_code)
+                                                            .then(() => toast.success(`Davet kodu kopyalandı: ${selectedServer.invite_code}`))
+                                                            .catch(() => toast.info(`Davet kodu: ${selectedServer.invite_code}`));
+                                                    }}
+                                                ><UserPlus size={16} aria-hidden="true" /></button>
+                                                {canManageChannels && onEditChannel && (
+                                                    <button
+                                                        type="button"
+                                                        className="sz-channel-action"
+                                                        title="Kanalı Düzenle"
+                                                        aria-label={`${ch.name} kanalını düzenle`}
+                                                        onClick={(e) => { e.stopPropagation(); onEditChannel(ch); }}
+                                                    ><Settings size={16} aria-hidden="true" /></button>
+                                                )}
+                                            </span>
+                                            {mentionCount > 0 && (
+                                                <span title={`${mentionCount} bahsetme`} aria-label={`${mentionCount} okunmamış bahsetme`} className="sz-mention-badge">
+                                                    {mentionCount > 99 ? '99+' : mentionCount}
+                                                </span>
                                             )}
                                         </div>
-                                        {/* ACTIVE VOICE USERS */}
-                                        {ch.type === 'voice' && roomDetails[ch.id] && roomDetails[ch.id].length > 0 && (
-                                            <div style={{ paddingLeft: '28px', marginBottom: '4px' }}>
-                                                {roomDetails[ch.id].map(uid => {
+                                        {/* People in the voice channel */}
+                                        {voiceUsers.length > 0 && (
+                                            <div role="list" aria-label={`${ch.name} kanalındakiler`} style={{ padding: '0 0 6px 28px' }}>
+                                                {voiceUsers.map(uid => {
                                                     const member = serverMembers.find(m => m.username === uid || m.id === uid || m.uuid === uid);
                                                     const displayName = member ? (member.display_name || member.username) : uid;
                                                     const isCurrentUser = authState.user && (uid === authState.user.username || uid === authState.user.uuid);
+                                                    const isSpeaking = speakingUsers.has(uid);
+                                                    const userVoiceState = isCurrentUser ? { isMuted, isDeafened, isScreenSharing, isCameraOn } : (voiceStates[uid] || {});
                                                     return (
-                                                        <div key={uid} style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
-                                                            <div style={{ width: '14px', height: '14px', borderRadius: '50%', backgroundColor: '#555', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '8px', color: 'white', border: speakingUsers.has(uid) ? '2px solid #34C759' : '2px solid transparent', boxShadow: speakingUsers.has(uid) ? '0 0 8px #34C759' : 'none', transition: 'all 0.2s ease' }}>
-                                                                {displayName.slice(0, 1).toUpperCase()}
-                                                            </div>
-                                                            <div onContextMenu={(e) => { if (handleUserContextMenu) handleUserContextMenu(e, member || { username: uid }); }} style={{ flex: 1, overflow: 'hidden', cursor: 'pointer' }}>
-                                                                <span style={{ fontSize: '11px', color: colors?.textMuted || '#aaa', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block' }} title={displayName}>{displayName}</span>
-                                                            </div>
-                                                            {(() => {
-                                                                const userVoiceState = isCurrentUser ? { isMuted, isDeafened, isScreenSharing } : (voiceStates[uid] || {});
-                                                                return (userVoiceState.isMuted || userVoiceState.isDeafened || userVoiceState.isScreenSharing) && (
-                                                                    <div style={{ display: 'flex', gap: '2px', marginLeft: '2px' }}>
-                                                                        {userVoiceState.isScreenSharing && <span style={{ fontSize: '10px' }} title="Yayında">📺</span>}
-                                                                        {userVoiceState.isMuted && <span style={{ fontSize: '10px', opacity: 0.6 }} title="Muted">🔇</span>}
-                                                                        {userVoiceState.isDeafened && <span style={{ fontSize: '10px', opacity: 0.6 }} title="Deafened">🔕</span>}
-                                                                    </div>
-                                                                );
-                                                            })()}
+                                                        <div
+                                                            key={uid}
+                                                            role="listitem"
+                                                            className={`sz-voice-user${isSpeaking ? ' is-speaking' : ''}`}
+                                                            onContextMenu={(e) => { if (handleUserContextMenu) handleUserContextMenu(e, member || { username: uid }); }}
+                                                        >
+                                                            <span className="sz-voice-avatar" style={{ backgroundColor: member?.avatar_color || colors.accent }}>
+                                                                {member?.avatar_url
+                                                                    ? <img src={getUrl(member.avatar_url)} alt="" />
+                                                                    : displayName.slice(0, 1).toUpperCase()}
+                                                            </span>
+                                                            <span className="sz-voice-name" title={displayName}>{displayName}</span>
+                                                            {(userVoiceState.isMuted || userVoiceState.isDeafened || userVoiceState.isScreenSharing || userVoiceState.isCameraOn) && (
+                                                                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0, color: colors.textMuted }}>
+                                                                    {userVoiceState.isScreenSharing && <span title="Yayında" className="sz-live-badge"><MonitorUp size={10} aria-hidden="true" />CANLI</span>}
+                                                                    {userVoiceState.isCameraOn && <Video size={14} aria-label="Kamera açık" />}
+                                                                    {userVoiceState.isMuted && <MicOff size={14} aria-label="Mikrofon kapalı" />}
+                                                                    {userVoiceState.isDeafened && <HeadphoneOff size={14} aria-label="Sesi kapalı" />}
+                                                                </span>
+                                                            )}
                                                         </div>
                                                     );
                                                 })}
@@ -324,6 +271,8 @@ const ChannelList = ({
                                             colors={colors}
                                             unreadChannels={unreadChannels}
                                             renderChannelItem={renderChannelItem}
+                                            onAdd={canCreate ? () => onCreateChannel('text') : null}
+                                            addLabel="Metin Kanalı Oluştur"
                                         />
                                     )}
                                     {/* VOICE CHANNELS CATEGORY */}
@@ -334,6 +283,8 @@ const ChannelList = ({
                                             colors={colors}
                                             unreadChannels={unreadChannels}
                                             renderChannelItem={renderChannelItem}
+                                            onAdd={canCreate ? () => onCreateChannel('voice') : null}
+                                            addLabel="Ses Kanalı Oluştur"
                                         />
                                     )}
                                 </>
@@ -367,6 +318,8 @@ const ChannelList = ({
                 stopScreenShare={stopScreenShare}
                 onStatusChange={onStatusChange}
                 colors={colors}
+                onOpenVoiceChannel={activeVoiceChannel && selectedServer?.channels?.some(c => c.id === activeVoiceChannel.id)
+                    ? () => handleChannelClick(selectedServer.channels.find(c => c.id === activeVoiceChannel.id)) : null}
             />
 
             {children}

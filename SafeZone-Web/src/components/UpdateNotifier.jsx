@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Download } from 'lucide-react';
 
 const UpdateNotifier = ({ colors }) => {
     const [updateStatus, setUpdateStatus] = useState(null); // 'available', 'downloading', 'downloaded'
@@ -38,10 +39,10 @@ const UpdateNotifier = ({ colors }) => {
             zIndex: 9999,
             width: '320px',
             border: `1px solid ${colors.accent}40`,
-            fontFamily: 'Inter, sans-serif'
+            fontFamily: 'inherit'
         }}>
             <h3 style={{ margin: '0 0 10px 0', fontSize: '16px', color: colors.text, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '20px' }}>🚀</span>
+                <Download size={18} color={colors.accent} aria-hidden="true" />
                 {updateStatus === 'available' && 'Güncelleme Bulundu'}
                 {updateStatus === 'downloading' && 'Güncelleme İndiriliyor'}
                 {updateStatus === 'downloaded' && 'Güncelleme Hazır!'}

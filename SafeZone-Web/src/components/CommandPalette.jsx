@@ -1,4 +1,5 @@
 import React from 'react';
+import { AtSign, Hash, Search, Volume2 } from 'lucide-react';
 
 /**
  * CommandPalette — açmak için Ctrl+K / Cmd+K
@@ -26,7 +27,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
                     id: `${server.id}-${ch.id}`,
                     label: ch.name,
                     sublabel: server.name,
-                    icon: ch.type === 'voice' ? '🔊' : '#',
+                    icon: ch.type === 'voice' ? Volume2 : Hash,
                     server,
                     channel: ch,
                 });
@@ -38,7 +39,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
                 id: `dm-${f.username}`,
                 label: f.display_name || f.username,
                 sublabel: `@${f.username}`,
-                icon: '👤',
+                icon: AtSign,
                 friend: f,
             });
         });
@@ -91,7 +92,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
             {/* Backdrop */}
             <div
                 onClick={onClose}
-                style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', zIndex: 99990, backdropFilter: 'blur(4px)' }}
+                style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 99990 }}
             />
             {/* Palette */}
             <div
@@ -123,7 +124,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
 
                 {/* Search Input */}
                 <div style={{ display: 'flex', alignItems: 'center', padding: '14px 18px', borderBottom: `1px solid ${border}`, gap: '12px' }}>
-                    <span style={{ fontSize: '18px', opacity: 0.6 }}>🔍</span>
+                    <Search size={18} aria-hidden="true" style={{ opacity: 0.6 }} />
                     <input
                         ref={inputRef}
                         value={query}
@@ -167,7 +168,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
                                 }}
                                 onMouseEnter={() => setCursor(idx)}
                             >
-                                <span style={{ fontSize: '16px', opacity: 0.75, flexShrink: 0, width: '20px', textAlign: 'center' }}>{item.icon}</span>
+                                <span style={{ opacity: 0.75, flexShrink: 0, width: '20px', display: 'flex', justifyContent: 'center' }}><item.icon size={18} aria-hidden="true" /></span>
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                     <div style={{ color: text, fontSize: '14px', fontWeight: idx === cursor ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</div>
                                     {item.sublabel && <div style={{ color: muted, fontSize: '12px', marginTop: '1px' }}>{item.sublabel}</div>}

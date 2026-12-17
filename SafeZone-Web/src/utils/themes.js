@@ -9,6 +9,7 @@
 // style={{ background: colors.background }}
 
 export const THEME_PALETTES = {
+    safezone: 'SafeZone (Varsayılan)',
     midnight: 'Midnight Purple',
     ocean: 'Ocean Blue',
     forest: 'Forest Green',
@@ -19,7 +20,62 @@ export const THEME_PALETTES = {
 // THEME DEFINITIONS
 // ============================================
 
+// Surface layers, darkest to lightest (dark mode):
+//   rail       server icon column (far left)
+//   sidebar    channel list / member list
+//   panel      user panel at the bottom of the channel list
+//   background chat area
+//   card       raised surfaces: modals, popovers, menus, settings boxes
+//   input      text inputs and the message box
+//   cardHover / active   hovered / selected list rows
+export const DEFAULT_PALETTE = 'safezone';
+
 const themes = {
+    // ========== SAFEZONE (default) ==========
+    // Neutral graphite layers, SafeZone violet accent.
+    safezone: {
+        dark: {
+            rail: '#1b1c1f',
+            sidebar: '#2a2b30',
+            panel: '#232428',
+            background: '#313338',
+            card: '#2b2d31',
+            cardHover: '#35373c',
+            active: '#404249',
+            input: '#383a40',
+            accent: '#7B61FF',
+            accentHover: '#6A4FF0',
+            text: '#dbdee1',
+            textSecondary: '#b5bac1',
+            textMuted: '#949ba4',
+            border: '#3f4147',
+            divider: 'rgba(255,255,255,0.06)',
+            success: '#23a55a',
+            error: '#f23f43',
+            warning: '#f0b232'
+        },
+        light: {
+            rail: '#e3e5e8',
+            sidebar: '#f2f3f5',
+            panel: '#ebedef',
+            background: '#ffffff',
+            card: '#ffffff',
+            cardHover: '#e8e9ec',
+            active: '#d7d9dd',
+            input: '#ebedef',
+            accent: '#6A4FF0',
+            accentHover: '#5A3FE0',
+            text: '#313338',
+            textSecondary: '#4e5058',
+            textMuted: '#5c5e66',
+            border: '#e1e2e4',
+            divider: 'rgba(0,0,0,0.08)',
+            success: '#1f8b4c',
+            error: '#da373c',
+            warning: '#b8860b'
+        }
+    },
+
     // ========== MIDNIGHT PURPLE ==========
     midnight: {
         dark: {
@@ -167,16 +223,20 @@ const themes = {
  * @param {string} mode - 'dark' or 'light'
  * @returns {object} Theme color object
  */
-export function getTheme(palette = 'midnight', mode = 'dark') {
-    if (!themes[palette]) {
-        console.warn(`Theme palette "${palette}" not found, defaulting to "midnight"`);
-        palette = 'midnight';
-    }
-    if (!themes[palette][mode]) {
-        console.warn(`Theme mode "${mode}" not found, defaulting to "dark"`);
-        mode = 'dark';
-    }
-    return themes[palette][mode];
+export function getTheme(palette = DEFAULT_PALETTE, mode = 'dark') {
+    if (!themes[palette]) palette = DEFAULT_PALETTE;
+    if (!themes[palette][mode]) mode = 'dark';
+    const t = themes[palette][mode];
+    // Older palettes only define the basic keys: derive the layer keys from them
+    return {
+        rail: t.sidebar,
+        panel: t.sidebar,
+        input: t.card,
+        active: t.cardHover,
+        divider: mode === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)',
+        ...t,
+        mode,
+    };
 }
 
 /**

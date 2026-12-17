@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect } from 'react';
 import { getUrl, STUN_SERVERS, fetchIceServers } from '../utils/api';
+import { getUserVolume } from '../utils/userVolumes';
 import SoundManager from '../utils/SoundManager';
 import toast from '../utils/toast';
 import { NoiseSuppression } from '../audio/NoiseSuppression';
@@ -10,6 +11,10 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     const peerConnections = useRef({}); // { [uuid]: RTCPeerConnection }
     const remoteAudioRefs = useRef({}); // { [uuid]: [Audio, Audio] } -> Array of audio elements (Mic, ScreenAudio)
     const screenStreamRef = useRef(null);
+    const cameraStreamRef = useRef(null);   // my camera (video only)
+    const remoteCamIdsRef = useRef({});     // { [uuid]: stream id they announced as camera }
+    const remoteVideoRef = useRef({});      // { [uuid]: { [streamId]: MediaStream } } every incoming video
+    const everCamIdsRef = useRef(new Set()); // every stream id ever announced as a camera (never a screen)
     const activeUsersRef = useRef([]);
     const noiseSuppressionRef = useRef(null); // NoiseSuppression instance
     const processedStreamRef = useRef(null); // Noise-filtered MediaStream
@@ -24,17 +29,55 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     const [isMuted, setIsMuted] = useState(false);
     const [isDeafened, setIsDeafened] = useState(false);
     const [isScreenSharing, setIsScreenSharing] = useState(false);
+    const [isCameraOn, setIsCameraOn] = useState(false);
+    const [localCameraStream, setLocalCameraStream] = useState(null);
     const [activeVoiceChannel, setActiveVoiceChannel] = useState(null);
 
     // SEPARATE STREAMS
-    const [remoteStreams, setRemoteStreams] = useState({}); // { [uuid]: MediaStream } (Camera)
+    const [remoteStreams, setRemoteStreams] = useState({}); // { [uuid]: MediaStream } (Mic)
     const [remoteScreenStreams, setRemoteScreenStreams] = useState({}); // { [uuid]: MediaStream } (Screen)
+    const [remoteCameraStreams, setRemoteCameraStreams] = useState({}); // { [uuid]: MediaStream } (Camera)
+
+    // Incoming video is a camera when its stream id is the one that person announced, else a screen share.
+    const routeVideo = (targetUuid) => {
+        const all = Object.values(remoteVideoRef.current[targetUuid] || {});
+        const camId = remoteCamIdsRef.current[targetUuid];
+        const cam = all.find(st => st.id === camId) || null;
+        const screen = [...all].reverse().find(st => !everCamIdsRef.current.has(st.id)) || null; // newest share wins
+        const put = (setter, value) => setter(prev => {
+            if ((prev[targetUuid] || null) === value) return prev;
+            const next = { ...prev };
+            if (value) next[targetUuid] = value; else delete next[targetUuid];
+            return next;
+        });
+        put(setRemoteCameraStreams, cam);
+        put(setRemoteScreenStreams, screen);
+    };
 
     const [connectedUsers, setConnectedUsers] = useState([]);
     const [speakingUsers, setSpeakingUsers] = useState(new Set());
 
-    // Voice States Map { [uuid]: { isMuted, isDeafened, isScreenSharing } }
+    // Voice States Map { [uuid]: { isMuted, isDeafened, isScreenSharing, isCameraOn } }
     const [voiceStates, setVoiceStates] = useState({});
+
+    // What I tell the room about myself. Every change goes through here so no field
+    // (camera included) is dropped by a message that only meant to change another.
+    const myStateRef = useRef({ isMuted: false, isDeafened: false, isScreenSharing: false, isCameraOn: false });
+    myStateRef.current = { isMuted, isDeafened, isScreenSharing, isCameraOn };
+    const announceState = (patch = {}) => {
+        const st = { ...myStateRef.current, ...patch };
+        myStateRef.current = st;
+        const myId = authState.user?.username || uuid.current;
+        setVoiceStates(prev => ({ ...prev, [myId]: { ...st } }));
+        sendSignal({
+            type: 'user_state',
+            is_muted: st.isMuted,
+            is_deafened: st.isDeafened,
+            is_screen_sharing: st.isScreenSharing,
+            is_camera_on: st.isCameraOn,
+            camera_stream_id: st.isCameraOn ? cameraStreamRef.current?.id || null : null,
+        });
+    };
 
     // --- MIC GATE ---
     // Single rule for whether the local mic is sent: not muted, not deafened, and
@@ -84,10 +127,21 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             setConnectedUsers(msg.users);
             activeUsersRef.current = msg.users;
 
+            // Someone left: drop their connection, so if they come back their new offer
+            // starts a fresh one instead of hitting the old, mismatched one
+            const present = new Set(msg.users.map(u => u.uuid));
+            Object.keys(peerConnections.current).forEach(id => { if (!present.has(id)) closePeer(id); });
+
             // Rebuild voice states from fresh user list — drops departed users' stale state
             const states = {};
             msg.users.forEach(u => {
-                states[u.uuid] = { isMuted: u.is_muted, isDeafened: u.is_deafened, isScreenSharing: u.is_screen_sharing };
+                states[u.uuid] = { isMuted: u.is_muted, isDeafened: u.is_deafened, isScreenSharing: u.is_screen_sharing, isCameraOn: !!u.is_camera_on };
+                const camId = u.is_camera_on ? u.camera_stream_id || null : null;
+                if (camId) everCamIdsRef.current.add(camId);
+                if (remoteCamIdsRef.current[u.uuid] !== camId) {
+                    remoteCamIdsRef.current[u.uuid] = camId;
+                    routeVideo(u.uuid);
+                }
             });
             setVoiceStates(states);
         } else if (msg.type === 'chat' || msg.type === 'history') {
@@ -95,7 +149,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         } else if (msg.type === 'user_state') {
             setVoiceStates(prev => ({
                 ...prev,
-                [msg.uuid]: { isMuted: msg.is_muted, isDeafened: msg.is_deafened, isScreenSharing: msg.is_screen_sharing }
+                [msg.uuid]: { isMuted: msg.is_muted, isDeafened: msg.is_deafened, isScreenSharing: msg.is_screen_sharing, isCameraOn: !!msg.is_camera_on }
             }));
             // If user stopped screen sharing, remove their screen stream
             if (msg.is_screen_sharing === false) {
@@ -119,7 +173,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         } else if (msg.type === 'ice') {
             if (msg.uuid === myId) return
             const pc = peerConnections.current[msg.uuid];
-            if (pc) try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)) } catch (e) { }
+            if (pc) try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)) } catch { /* late/duplicate candidate */ }
         }
     }
 
@@ -165,9 +219,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         setVoiceStates({});
 
         roomWs.current.onopen = () => {
-            if (channel.type === 'voice') {
-                sendSignal({ type: 'user_state', is_muted: isMuted, is_deafened: isDeafened, is_screen_sharing: isScreenSharing });
-            }
+            if (channel.type === 'voice') announceState();
         }
 
         roomWs.current.onmessage = handleVoiceMessage;
@@ -239,9 +291,19 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             screenStreamRef.current.getTracks().forEach(t => t.stop());
             screenStreamRef.current = null;
         }
+        if (cameraStreamRef.current) {
+            cameraStreamRef.current.getTracks().forEach(t => t.stop());
+            cameraStreamRef.current = null;
+        }
+        remoteCamIdsRef.current = {};
+        remoteVideoRef.current = {};
+        everCamIdsRef.current = new Set();
 
         setRemoteStreams({});
         setRemoteScreenStreams({});
+        setRemoteCameraStreams({});
+        setLocalCameraStream(null);
+        setIsCameraOn(false);
         setActiveVoiceChannel(null);
         setConnectedUsers([]);
         setIsMuted(false);
@@ -279,6 +341,10 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         if (screenStreamRef.current) {
             screenStreamRef.current.getTracks().forEach(track => pc.addTrack(track, screenStreamRef.current));
         }
+        // Add Local CAMERA (if already on when new user joins)
+        if (cameraStreamRef.current) {
+            cameraStreamRef.current.getVideoTracks().forEach(track => pc.addTrack(track, cameraStreamRef.current));
+        }
 
         pc.ontrack = (event) => {
             const stream = event.streams[0];
@@ -300,6 +366,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
                     source.connect(gainNode);
                     gainNode.connect(destination);
+                    // The level this person was last set to
+                    gainNode.gain.value = getUserVolume(targetUuid);
 
                     // Chromium Bug Workaround: keep raw stream active via muted audio element
                     const dummyAudio = new Audio();
@@ -319,15 +387,21 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 // Update React State so <App /> can render <audio>
                 setRemoteStreams(prev => ({ ...prev, [targetUuid]: finalStream }));
             } else if (track.kind === 'video') {
-                // Determine if this is Screen Share or Camera
-                // For now, in this app version, ANY video is Screen Share 
-                setRemoteScreenStreams(prev => ({ ...prev, [targetUuid]: stream }));
+                // Camera or screen share: decided by the stream id they announced (see routeVideo)
+                remoteVideoRef.current[targetUuid] = { ...(remoteVideoRef.current[targetUuid] || {}), [stream.id]: stream };
+                routeVideo(targetUuid);
             }
 
             // Handle stream removal
             stream.onremovetrack = () => {
                 // Check if tracks are empty
                 if (stream.getTracks().length === 0) {
+                    if (remoteVideoRef.current[targetUuid]?.[stream.id]) {
+                        const rest = { ...remoteVideoRef.current[targetUuid] };
+                        delete rest[stream.id];
+                        remoteVideoRef.current[targetUuid] = rest;
+                        routeVideo(targetUuid);
+                    }
                     setRemoteStreams(prev => {
                         const next = { ...prev };
                         if (next[targetUuid]?.id === stream.id) delete next[targetUuid];
@@ -373,11 +447,41 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         return pc;
     }
 
+    // Close one peer's connection and forget their streams
+    const closePeer = (id) => {
+        const pc = peerConnections.current[id];
+        if (!pc) return;
+        try { pc.close(); } catch { /* already closed */ }
+        pc._audioCtx?.close?.().catch(() => { });
+        if (pc._dummyAudio) pc._dummyAudio.srcObject = null;
+        delete peerConnections.current[id];
+        delete remoteVideoRef.current[id];
+        delete remoteCamIdsRef.current[id];
+        const drop = prev => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+        };
+        setRemoteStreams(drop);
+        setRemoteScreenStreams(drop);
+        setRemoteCameraStreams(drop);
+    };
+
     const handleOffer = async (msg) => {
         const senderUuid = msg.uuid;
         let pc = peerConnections.current[senderUuid];
         if (!pc) pc = createPC(senderUuid);
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        try {
+            await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        } catch (e) {
+            // An offer from a new session of theirs (rejoined, reloaded) doesn't fit the old
+            // connection: start over with a fresh one
+            console.warn(`[WebRTC] Offer from ${senderUuid} didn't fit the existing connection, recreating.`, e?.name);
+            closePeer(senderUuid);
+            pc = createPC(senderUuid);
+            await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        }
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         sendSignal({ type: 'answer', sdp: answer, target: senderUuid });
@@ -395,7 +499,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
                 await pc.setLocalDescription(offer);
                 sendSignal({ type: 'offer', sdp: offer, target: user.uuid });
-            } catch (e) { }
+            } catch { /* peer left meanwhile; the renegotiation loop retries */ }
         }
     }
 
@@ -416,12 +520,14 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                         const offer = await newPc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
                         await newPc.setLocalDescription(offer);
                         sendSignal({ type: 'offer', sdp: offer, target: user.uuid });
-                    } catch (e) { }
+                    } catch { /* retried on the next tick */ }
                 }
             }
         }, 7000); // Check every 7 seconds
         return () => clearInterval(interval);
-    }, [activeVoiceChannel]); // Restarts when channel changes
+        // Restarts only when the channel changes; everything else it reads is a ref or stable per session
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeVoiceChannel]);
 
     // --- DEVICE CHANGE EFFECTS ---
     useEffect(() => {
@@ -452,6 +558,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 setupVoiceActivityDetection(stream);
             }).catch(e => console.error("Failed to switch input device", e));
         }
+        // Only a device / audio-settings change re-opens the mic (joining sets it up itself)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedInputId, audioSettings]);
 
     useEffect(() => {
@@ -489,7 +597,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
             // Disconnect old source before connecting a new one to prevent stacking
             if (analyserRef.current._source) {
-                try { analyserRef.current._source.disconnect(); } catch (e) { }
+                try { analyserRef.current._source.disconnect(); } catch { /* already disconnected */ }
             }
             const source = audioContext.createMediaStreamSource(stream);
             analyserRef.current._source = source;
@@ -532,12 +640,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         setIsMuted(newMuted);
         SoundManager.playMute(newMuted);
         applyMic(newMuted, isDeafened);
-        const myId = authState.user?.username || uuid.current;
-        setVoiceStates(prev => ({
-            ...prev,
-            [myId]: { isMuted: newMuted, isDeafened, isScreenSharing }
-        }));
-        sendSignal({ type: 'user_state', is_muted: newMuted, is_deafened: isDeafened, is_screen_sharing: isScreenSharing });
+        announceState({ isMuted: newMuted });
     }
 
     const toggleDeafen = () => {
@@ -552,12 +655,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         });
 
         applyMic(isMuted, newDeafened);
-        const myId = authState.user?.username || uuid.current;
-        setVoiceStates(prev => ({
-            ...prev,
-            [myId]: { isMuted, isDeafened: newDeafened, isScreenSharing }
-        }));
-        sendSignal({ type: 'user_state', is_muted: isMuted, is_deafened: newDeafened, is_screen_sharing: isScreenSharing });
+        announceState({ isDeafened: newDeafened });
     }
 
     // --- SCREEN SHARE ---
@@ -623,12 +721,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
             setIsScreenSharing(true);
             SoundManager.playScreenShare(true);
-            const myId = authState.user?.username || uuid.current;
-            setVoiceStates(prev => ({
-                ...prev,
-                [myId]: { isMuted, isDeafened, isScreenSharing: true }
-            }));
-            sendSignal({ type: 'user_state', is_muted: isMuted, is_deafened: isDeafened, is_screen_sharing: true });
+            announceState({ isScreenSharing: true });
         } catch (e) {
             console.error('Screen Share Error:', e);
         }
@@ -648,7 +741,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 const replacePromises = senders
                     .filter(s => s.track && screenTracks.includes(s.track))
                     .map(s => {
-                        try { return s.replaceTrack(null); } catch (e) { return Promise.resolve(); }
+                        try { return s.replaceTrack(null); } catch { return Promise.resolve(); }
                     });
                 await Promise.all(replacePromises);
             })
@@ -662,13 +755,58 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         // Sending user_state is enough for peers to know sharing stopped.
         setIsScreenSharing(false);
         SoundManager.playScreenShare(false);
-        const myId = authState.user?.username || uuid.current;
-        setVoiceStates(prev => ({
-            ...prev,
-            [myId]: { isMuted, isDeafened, isScreenSharing: false }
-        }));
-        sendSignal({ type: 'user_state', is_muted: isMuted, is_deafened: isDeafened, is_screen_sharing: false });
+        announceState({ isScreenSharing: false });
     }
+
+    // --- CAMERA ---
+    const cameraBusyRef = useRef(false);
+    const startCamera = async () => {
+        if (cameraStreamRef.current || cameraBusyRef.current) return;
+        cameraBusyRef.current = true;
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+                audio: false,
+            });
+            if (!roomWs.current) { stream.getTracks().forEach(t => t.stop()); return; } // left meanwhile
+            cameraStreamRef.current = stream;
+            stream.getVideoTracks()[0].onended = () => stopCamera(); // unplugged / taken by another app
+            setLocalCameraStream(stream);
+            setIsCameraOn(true);
+            // Tell the room which stream is the camera before the tracks reach them
+            announceState({ isCameraOn: true });
+            await Promise.all(Object.entries(peerConnections.current).map(async ([targetUuid, pc]) => {
+                stream.getVideoTracks().forEach(track => pc.addTrack(track, stream));
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                sendSignal({ type: 'offer', sdp: offer, target: targetUuid });
+            }));
+        } catch (e) {
+            console.error('Camera Error:', e);
+            const denied = e?.name === 'NotAllowedError' || e?.name === 'SecurityError';
+            const missing = e?.name === 'NotFoundError' || e?.name === 'OverconstrainedError';
+            const busy = e?.name === 'NotReadableError';
+            toast.error(denied ? 'Kamera izni verilmedi.' : missing ? 'Kamera bulunamadı.' : busy ? 'Kamera başka bir uygulama tarafından kullanılıyor.' : 'Kamera açılamadı.');
+        } finally {
+            cameraBusyRef.current = false;
+        }
+    };
+
+    const stopCamera = async () => {
+        const stream = cameraStreamRef.current;
+        if (!stream) return;
+        const tracks = stream.getTracks();
+        // Same as screen share: replaceTrack(null) keeps the SDP as it is
+        await Promise.all(Object.values(peerConnections.current).map(pc => Promise.all(
+            pc.getSenders().filter(snd => snd.track && tracks.includes(snd.track))
+                .map(snd => snd.replaceTrack(null).catch(() => { }))
+        )));
+        tracks.forEach(t => t.stop());
+        cameraStreamRef.current = null;
+        setLocalCameraStream(null);
+        setIsCameraOn(false);
+        announceState({ isCameraOn: false });
+    };
 
     // --- PTT + GLOBAL HOTKEYS ---
     micStateRef.current = { isMuted, isDeafened };
@@ -768,6 +906,11 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         isGlobalPtt,
         remoteStreams,      // Microphone Streams { [userId]: MediaStream }
         remoteScreenStreams,// Screen Streams
+        remoteCameraStreams,// Camera Streams
+        isCameraOn,
+        localCameraStream,
+        startCamera,
+        stopCamera,
         setConnectedUsers,
         setVoiceStates,
         setSpeakingUsers,

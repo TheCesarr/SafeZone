@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import Modal from './Modal';
+import { Lock, TriangleAlert } from 'lucide-react';
 
 /**
  * Channel settings: rename + lock (role-restricted access).
@@ -8,6 +9,7 @@ import Modal from './Modal';
  */
 const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, onSavePermissions }) => {
     const [name, setName] = useState(channel?.name || '');
+    const [topic, setTopic] = useState(channel?.topic || '');
     const [isPrivate, setIsPrivate] = useState(!!channel?.is_private);
     const [roleIds, setRoleIds] = useState(() => new Set(channel?.allowed_role_ids || []));
     const [saving, setSaving] = useState(false);
@@ -32,7 +34,8 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
         if (!name.trim()) return;
         setSaving(true);
         let ok = true;
-        if (name.trim() !== channel.name) ok = await onRename(channel.id, name.trim());
+        const topicChanged = topic.trim() !== (channel.topic || '').trim();
+        if (name.trim() !== channel.name || topicChanged) ok = await onRename(channel.id, name.trim(), topicChanged ? topic.trim() : undefined);
         const permsChanged = isPrivate !== !!channel.is_private ||
             (isPrivate && JSON.stringify([...roleIds].sort()) !== JSON.stringify([...(channel.allowed_role_ids || [])].sort()));
         if (ok && permsChanged) ok = await onSavePermissions(channel.id, isPrivate, [...roleIds]);
@@ -55,6 +58,21 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
                 style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '6px', border: `1px solid ${border}`, background: fieldBg, color: text, marginBottom: '18px' }}
             />
 
+            {channel.type === 'text' && (
+                <>
+                    <label style={sectionLabel} htmlFor="channel-settings-topic">KANAL KONUSU</label>
+                    <textarea
+                        id="channel-settings-topic"
+                        value={topic}
+                        maxLength={1024}
+                        rows={2}
+                        placeholder="Herkese bu kanalın ne için olduğunu söyle"
+                        onChange={e => setTopic(e.target.value)}
+                        style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '6px', border: `1px solid ${border}`, background: fieldBg, color: text, marginBottom: '18px', resize: 'vertical', font: 'inherit', fontSize: '14px' }}
+                    />
+                </>
+            )}
+
             <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', marginBottom: '6px' }}>
                 <input
                     type="checkbox"
@@ -63,7 +81,7 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
                     style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: accent }}
                 />
                 <span>
-                    <span style={{ color: text, fontWeight: 600 }}>🔒 Kilitli kanal</span>
+                    <span style={{ color: text, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}><Lock size={15} aria-hidden="true" /> Kilitli kanal</span>
                     <span style={{ display: 'block', fontSize: '12px', color: muted, marginTop: '2px' }}>
                         Sadece seçilen rollere sahip üyeler bu kanalı görebilir ve katılabilir.
                         Sunucu sahibi, yöneticiler ve kanalları yönetebilenler her zaman görür.
@@ -92,7 +110,7 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
                     )}
                     {roles.length > 0 && roleIds.size === 0 && (
                         <div style={{ fontSize: '12px', color: '#FAA61A', marginTop: '8px' }}>
-                            ⚠️ Rol seçilmedi: kanalı sadece yöneticiler görebilir.
+                            <TriangleAlert size={14} aria-hidden="true" style={{ marginRight: '6px' }} />Rol seçilmedi: kanalı sadece yöneticiler görebilir.
                         </div>
                     )}
                 </div>

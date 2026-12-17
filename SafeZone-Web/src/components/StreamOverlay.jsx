@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 
 const StreamOverlay = ({ stream, label, onStop }) => {
     const [position, setPosition] = useState({ x: window.innerWidth - 340, y: window.innerHeight - 240 });
-    const [size, setSize] = useState({ width: 320, height: 180 });
+    const [size] = useState({ width: 320, height: 180 });
     const isDragging = useRef(false);
     const dragStart = useRef({ x: 0, y: 0 });
     const startPos = useRef({ x: 0, y: 0 });

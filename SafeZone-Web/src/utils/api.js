@@ -11,11 +11,16 @@ export const STUN_SERVERS = {
 // Resolution order:
 //   1. Electron IPC → main.cjs reads server-config.json (host, port, useHttps)
 //   2. Vite env var VITE_SERVER_URL (for browser dev mode)
-//   3. Hardcoded fallback (safety net only)
+//   3. DEFAULT_SERVER (the production server)
+//
+// Nothing may call getUrl() before initServerUrl() has finished: AppProviders
+// renders the app only after that. getUrl() refuses instead of guessing, so a
+// request (and the token in it) can never go to a server that isn't the configured one.
 //
 // Switching the server IP or enabling HTTPS only requires editing
 // electron/server-config.json — no rebuild needed.
 
+const DEFAULT_SERVER = '31.57.156.201:8000';
 let _serverBase = null;   // "host:port"
 let _useHttps = false;  // determines http/ws vs https/wss
 
@@ -47,16 +52,20 @@ export async function initServerUrl() {
         return _serverBase;
     }
 
-    // Ultimate fallback
-    _serverBase = '31.57.156.201:8000';
+    // Default: the production server
+    _serverBase = DEFAULT_SERVER;
     _useHttps = false;
-    console.warn('[api] Using hardcoded fallback server URL:', _serverBase);
+    console.warn('[api] Using default server URL:', _serverBase);
     return _serverBase;
 }
 
-/** Returns the cached server base. Call initServerUrl() once before using. */
+/** True once initServerUrl() has resolved the server. */
+export const isServerUrlReady = () => _serverBase !== null;
+
+/** Returns the resolved server base. Throws if initServerUrl() hasn't finished. */
 function getBase() {
-    return _serverBase || '31.57.156.201:8000';
+    if (!_serverBase) throw new Error('[api] getUrl() called before initServerUrl() resolved the server');
+    return _serverBase;
 }
 
 // Helpers

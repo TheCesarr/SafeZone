@@ -357,7 +357,7 @@ export const useServerData = (authState) => {
         }
     };
 
-    const handleRenameChannel = async (channelId, newName) => {
+    const handleRenameChannel = async (channelId, newName, topic) => {
         if (!newName || newName.trim() === '') return false;
         try {
             const res = await fetch(getUrl('/channel/rename'), {
@@ -366,13 +366,14 @@ export const useServerData = (authState) => {
                 body: JSON.stringify({
                     token: authState.token,
                     channel_id: channelId,
-                    new_name: newName.trim()
+                    new_name: newName.trim(),
+                    ...(topic !== undefined ? { topic } : {})
                 })
             });
             const data = await res.json();
             if (data.status === 'success') {
                 if (selectedChannel?.id === channelId) {
-                    setSelectedChannel(prev => ({ ...prev, name: newName.trim() }));
+                    setSelectedChannel(prev => ({ ...prev, name: newName.trim(), ...(topic !== undefined ? { topic } : {}) }));
                 }
                 fetchServers();
                 return true;
@@ -408,6 +409,19 @@ export const useServerData = (authState) => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token: authState.token, friend_id: friendId })
             });
+            fetchFriends();
+        } catch (e) { console.error(e); }
+    }
+
+    const cancelFriendRequest = async (username) => {
+        try {
+            const res = await fetch(getUrl('/friends/cancel'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: authState.token, username })
+            });
+            const data = await res.json();
+            if (data.status === 'success') toast.success('İstek geri çekildi.');
             fetchFriends();
         } catch (e) { console.error(e); }
     }
@@ -459,6 +473,7 @@ export const useServerData = (authState) => {
         addFriend,
         removeFriend,
         respondFriendRequest,
+        cancelFriendRequest,
         blockUser,
         kickMember,
         banMember,

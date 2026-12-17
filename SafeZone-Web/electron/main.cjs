@@ -109,13 +109,28 @@ ipcMain.handle('get-server-url', () => SERVER_BASE);
 // Expose full config so renderer can pick the right protocol
 ipcMain.handle('get-server-config', () => ({ host: serverHost, port: serverPort, useHttps }));
 
-// Push Notifications (only when window isn't focused)
-ipcMain.on('notify', (event, { title, body }) => {
+// Push Notifications (only when window isn't focused). The renderer plays its own
+// sound (and respects the user's sound setting), so the OS notification is silent.
+// Clicking it brings the window back and opens the channel / DM it came from.
+const liveNotifications = new Set(); // keep a reference, or GC drops the click handler
+ipcMain.on('notify', (event, { title, body, target }) => {
     const windows = BrowserWindow.getAllWindows();
     const isFocused = windows.some(w => w.isFocused());
-    if (!isFocused && Notification.isSupported()) {
-        new Notification({ title, body, silent: false }).show();
-    }
+    if (isFocused || !Notification.isSupported()) return;
+    const n = new Notification({ title: String(title || '').slice(0, 200), body: String(body || '').slice(0, 300), silent: true });
+    liveNotifications.add(n);
+    n.on('close', () => liveNotifications.delete(n));
+    n.on('click', () => {
+        liveNotifications.delete(n);
+        const win = BrowserWindow.fromWebContents(event.sender);
+        if (win) {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+        }
+        if (target && !event.sender.isDestroyed()) event.sender.send('notification-click', target);
+    });
+    n.show();
 });
 
 // Screen Sources for picker UI
