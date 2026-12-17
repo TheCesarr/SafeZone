@@ -1,0 +1,67 @@
+# Builds the Windows installers and publishes them to GitHub Releases, where the website's
+# download button and the apps' auto-updater pick them up.
+#
+# To release:  bump "version" in SafeZone-Web/package.json, commit, then
+#   git tag v1.9.30
+#   git push origin v1.9.30
+# The tag must match package.json, otherwise the run stops before building anything.
+name: Sürüm yayınla
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write   # create the release and upload the installers
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: SafeZone-Web
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'   # no code-signing certificate (yet)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: SafeZone-Web/package-lock.json
+
+      - name: Etiket ile package.json sürümü aynı mı?
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::Etiket v$TAG ama package.json sürümü $PKG. Önce package.json'u güncelle."
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+      - name: İstemciyi derle ve yayınla
+        run: npm run release:client
+
+      - name: Admin uygulamasını derle ve yayınla
+        run: npm run release:admin
+
+      - name: Kurulum dosyalarını iş çıktısı olarak da sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: safezone-${{ github.ref_name }}
+          path: |
+            SafeZone-Web/release/*.exe
+            SafeZone-Web/release/*.yml
+          retention-days: 14

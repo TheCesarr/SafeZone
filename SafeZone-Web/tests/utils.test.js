@@ -1,0 +1,65 @@
+// Unit tests for small helpers. Run with: npm test  (Node's built-in test runner, no extra packages)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { extractInviteCode, inviteLink, SITE_URL } from '../src/utils/links.js';
+import { SPOILER_SPLIT, hideSpoilers } from '../src/utils/spoiler.js';
+import { PERMISSIONS, hasPermission } from '../src/utils/permissions.js';
+
+const require = createRequire(import.meta.url);
+const { parseDeepLink, deepLinkFromArgs } = require('../electron/deeplink.cjs');
+
+test('davet linki doğru adrese, kod # işaretinden sonra', () => {
+    assert.equal(inviteLink('7F8F04'), `${SITE_URL}/davet/#7F8F04`);
+});
+
+test('yapıştırılan her biçimden davet kodu çıkar', () => {
+    assert.equal(extractInviteCode('7f8f04'), '7F8F04');
+    assert.equal(extractInviteCode('  AB12CD34 '), 'AB12CD34');
+    assert.equal(extractInviteCode('https://thecesarr.github.io/SafeZone/davet/#ab12cd'), 'AB12CD');
+    assert.equal(extractInviteCode('https://example.com/davet/?kod=AB12CD'), 'AB12CD');
+    assert.equal(extractInviteCode('safezone://davet/AB12CD'), 'AB12CD');
+});
+
+test('kod bulunamazsa girdi olduğu gibi döner (sunucu "geçersiz kod" der)', () => {
+    assert.equal(extractInviteCode('merhaba dünya'), 'merhaba dünya');
+    assert.equal(extractInviteCode('https://example.com/'), 'https://example.com/');
+    assert.equal(extractInviteCode(''), '');
+});
+
+test('safezone:// linkleri yalnızca geçerli davetlerde kabul edilir', () => {
+    assert.deepEqual(parseDeepLink('safezone://davet/ab12cd'), { type: 'invite', code: 'AB12CD' });
+    assert.deepEqual(parseDeepLink('safezone://invite/AB12CD34/'), { type: 'invite', code: 'AB12CD34' });
+    assert.equal(parseDeepLink('safezone://davet/'), null);
+    assert.equal(parseDeepLink('safezone://davet/<script>'), null);
+    assert.equal(parseDeepLink('safezone://ayarlar/AB12CD'), null);
+    assert.equal(parseDeepLink('https://davet/AB12CD'), null);
+    assert.equal(parseDeepLink('bozuk'), null);
+});
+
+test('Windows komut satırından deep link bulunur', () => {
+    assert.deepEqual(deepLinkFromArgs(['SafeZone.exe', '--hidden', 'safezone://davet/AB12CD']), { type: 'invite', code: 'AB12CD' });
+    assert.equal(deepLinkFromArgs(['SafeZone.exe', '--hidden']), null);
+});
+
+test('spoiler: ||metin|| ayrıştırılır, tek satırla sınırlı', () => {
+    assert.deepEqual('a ||gizli|| b'.split(SPOILER_SPLIT), ['a ', 'gizli', ' b']);
+    assert.deepEqual('||bir|| ve ||iki||'.split(SPOILER_SPLIT), ['', 'bir', ' ve ', 'iki', '']);
+    assert.deepEqual('a || b'.split(SPOILER_SPLIT), ['a || b']);
+    assert.deepEqual('||||'.split(SPOILER_SPLIT), ['||||']);
+    assert.deepEqual('||satır\nsonu||'.split(SPOILER_SPLIT), ['||satır\nsonu||']);
+});
+
+test('bildirim ve önizlemelerde spoiler gizlenir', () => {
+    assert.equal(hideSpoilers('film sonunda ||kahraman ölüyor||!'), 'film sonunda ▒▒▒▒!');
+    assert.equal(hideSpoilers('link: ||https://x.y/z||'), 'link: ▒▒▒▒');
+    assert.equal(hideSpoilers('düz metin'), 'düz metin');
+    assert.equal(hideSpoilers(undefined), undefined);
+});
+
+test('yetki bitleri: yönetici her şeyi yapabilir, diğerleri yalnızca kendi bitini', () => {
+    assert.equal(hasPermission(PERMISSIONS.SEND_MESSAGES, PERMISSIONS.SEND_MESSAGES), true);
+    assert.equal(hasPermission(PERMISSIONS.SEND_MESSAGES, PERMISSIONS.MANAGE_MESSAGES), false);
+    assert.equal(hasPermission(PERMISSIONS.ADMINISTRATOR, PERMISSIONS.MANAGE_MESSAGES), true);
+    assert.equal(hasPermission(undefined, PERMISSIONS.SEND_MESSAGES), false);
+});
