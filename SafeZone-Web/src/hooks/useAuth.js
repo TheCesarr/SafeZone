@@ -38,8 +38,10 @@ export const useAuth = () => {
                                 email: data.email,
                                 is_sysadmin: data.is_sysadmin,
                                 avatar_url: data.avatar_url || null,
-                                avatar_color: data.avatar_color || '#5865F2',
-                                status: data.user_status || 'online'
+                                avatar_color: data.avatar_color || '#7B61FF',
+                                // what the user picked (online/idle/dnd/invisible), shown in the footer
+                                status: data.preferred_status || data.user_status || 'online',
+                                custom_status: data.custom_status || ''
                             }
                         });
                     } else {
@@ -61,6 +63,32 @@ export const useAuth = () => {
     }, []);
 
 
+    // Two-factor login: after a correct password the server hands out a short-lived ticket
+    // and the login screen asks for the authenticator (or backup) code.
+    const [twoFactorTicket, setTwoFactorTicket] = useState(null);
+    // Password reset on an account with 2FA also needs a code
+    const [resetNeeds2FA, setResetNeeds2FA] = useState(false);
+
+    const applyLogin = (data) => {
+        localStorage.setItem('safezone_token', data.token);
+        setAuthState({
+            token: data.token,
+            user: {
+                id: data.id,
+                username: data.username,
+                display_name: data.display_name,
+                discriminator: data.discriminator,
+                email: data.email,
+                is_sysadmin: data.is_sysadmin,
+                avatar_url: data.avatar_url || null,
+                avatar_color: data.avatar_color || '#7B61FF',
+                // what the user picked (online/idle/dnd/invisible), shown in the footer
+                status: data.preferred_status || data.user_status || 'online',
+                custom_status: data.custom_status || ''
+            }
+        });
+    };
+
     const handleLogin = async (email, password) => {
         setAuthError(null);
         try {
@@ -71,21 +99,9 @@ export const useAuth = () => {
             });
             const data = await res.json();
             if (data.status === 'success') {
-                localStorage.setItem('safezone_token', data.token);
-                setAuthState({
-                    token: data.token,
-                    user: {
-                        id: data.id,
-                        username: data.username,
-                        display_name: data.display_name,
-                        discriminator: data.discriminator,
-                        email: data.email,
-                        is_sysadmin: data.is_sysadmin,
-                        avatar_url: data.avatar_url || null,
-                        avatar_color: data.avatar_color || '#5865F2',
-                        status: data.user_status || 'online'
-                    }
-                });
+                applyLogin(data);
+            } else if (data.status === '2fa_required' && data.ticket) {
+                setTwoFactorTicket(data.ticket);
             } else {
                 setAuthError(data.message);
             }
@@ -94,6 +110,31 @@ export const useAuth = () => {
             console.error(err);
         }
     }
+
+    const handleLogin2FA = async (code) => {
+        if (!twoFactorTicket) return;
+        setAuthError(null);
+        try {
+            const res = await fetch(getUrl('/auth/login/2fa', 'http'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticket: twoFactorTicket, code })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                setTwoFactorTicket(null);
+                applyLogin(data);
+            } else {
+                if (data.code === '2fa_expired') setTwoFactorTicket(null);
+                setAuthError(data.message || 'Doğrulama başarısız.');
+            }
+        } catch (err) {
+            setAuthError('Sunucu bağlantı hatası!');
+            console.error(err);
+        }
+    }
+
+    const cancelTwoFactor = () => { setTwoFactorTicket(null); setAuthError(null); };
 
     const handleRegister = async (username, email, password, displayName, pin) => {
         setAuthError(null);
@@ -132,7 +173,64 @@ export const useAuth = () => {
         }
     }
 
-    const handleResetPassword = async (email, pin, newPassword) => {
+    // Reset by e-mailed code: offered only when the server has e-mail set up
+    const [recoveryOptions, setRecoveryOptions] = useState({ email: false });
+    const [resetCodeSent, setResetCodeSent] = useState(false);
+    useEffect(() => {
+        if (authMode !== 'reset') return;
+        fetch(getUrl('/auth/recovery-options'))
+            .then(r => r.json())
+            .then(d => { if (d.status === 'success') setRecoveryOptions({ email: !!d.email }); })
+            .catch(() => {});
+    }, [authMode]);
+
+    const handleForgot = async (email) => {
+        setAuthError(null);
+        if (!email.trim()) { setAuthError('E-posta adresini yaz.'); return; }
+        try {
+            const res = await fetch(getUrl('/auth/forgot'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email.trim() })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                setResetCodeSent(true);
+                toast.success(data.message);
+            } else {
+                setAuthError(data.message);
+            }
+        } catch (err) {
+            setAuthError('Sunucu bağlantı hatası!');
+            console.error(err);
+        }
+    }
+
+    const handleResetWithEmail = async (email, code, newPassword, totpCode) => {
+        setAuthError(null);
+        try {
+            const res = await fetch(getUrl('/auth/reset-email'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email.trim(), code, new_password: newPassword, ...(totpCode ? { totp_code: totpCode } : {}) })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                toast.success(data.message);
+                setResetCodeSent(false);
+                setResetNeeds2FA(false);
+                setAuthMode('login');
+            } else {
+                if (data.code === '2fa_required') setResetNeeds2FA(true);
+                setAuthError(data.message);
+            }
+        } catch (err) {
+            setAuthError('Sıfırlama hatası!');
+            console.error(err);
+        }
+    }
+
+    const handleResetPassword = async (email, pin, newPassword, totpCode) => {
         setAuthError(null);
         try {
             const res = await fetch(getUrl('/auth/reset'), {
@@ -141,15 +239,18 @@ export const useAuth = () => {
                 body: JSON.stringify({
                     email,
                     recovery_pin: pin,
-                    new_password: newPassword
+                    new_password: newPassword,
+                    ...(totpCode ? { totp_code: totpCode } : {})
                 })
             });
             const data = await res.json();
             if (data.status === 'success') {
                 setAuthError(null);
                 toast.success(data.message);
+                setResetNeeds2FA(false);
                 setAuthMode('login'); // Switch back to login
             } else {
+                if (data.code === '2fa_required') setResetNeeds2FA(true);
                 setAuthError(data.message);
             }
         } catch (err) {
@@ -199,6 +300,9 @@ export const useAuth = () => {
         handleLogin,
         handleRegister,
         handleResetPassword,
+        twoFactorTicket, handleLogin2FA, cancelTwoFactor,
+        resetNeeds2FA,
+        recoveryOptions, resetCodeSent, setResetCodeSent, handleForgot, handleResetWithEmail,
         handleLogout,
         signOutLocally,
         updateUser

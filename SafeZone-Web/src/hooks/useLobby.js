@@ -114,9 +114,31 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                             }
                         });
                         if (onOnlineUsersUpdate) onOnlineUsersUpdate(data.online_users);
+                        // Keep names / avatars in the DM list (and the open DM header) current
+                        const byName = new Map(data.online_users.filter(u => typeof u === 'object').map(u => [u.username, u]));
+                        const patch = (c) => {
+                            const u = byName.get(c.username);
+                            if (!u || (c.display_name === u.display_name && c.avatar_url === u.avatar_url && c.avatar_color === u.avatar_color)) return c;
+                            return { ...c, display_name: u.display_name, avatar_url: u.avatar_url, avatar_color: u.avatar_color };
+                        };
+                        setConversations(prev => {
+                            const next = prev.map(patch);
+                            return next.some((c, i) => c !== prev[i]) ? next : prev;
+                        });
+                        setSelectedDM(prev => (prev ? patch(prev) : prev));
                     }
                     setOnlineUserIds(ids);
                     setUserStatuses(prev => ({ ...prev, ...statuses }));
+
+                } else if (data.type === 'servers_changed') {
+                    // A server / channel / role changed: reload the list (coalesced)
+                    clearTimeout(lobbyWs.current?._serversChangedTimer);
+                    if (lobbyWs.current) {
+                        lobbyWs.current._serversChangedTimer = setTimeout(() => {
+                            if (handlersRef.current.onServersChanged) handlersRef.current.onServersChanged();
+                            else if (fetchServers) fetchServers();
+                        }, 300);
+                    }
 
                 } else if (data.type === 'session_revoked') {
                     // This device was logged out from another device (or the account was deleted)

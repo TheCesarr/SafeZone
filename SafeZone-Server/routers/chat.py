@@ -1,6 +1,7 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Query
 from database import get_db_connection, DB_NAME
-from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_MESSAGES, PERM_VIEW_CHANNELS, PERM_SEND_MESSAGES, PERM_ATTACH_FILES, PERM_MENTION_EVERYONE, check_channel_membership, check_channel_access, check_server_membership, validate_upload, ALLOWED_CHAT_EXTS, safe_error, get_session, touch_session
+from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_MESSAGES, PERM_MANAGE_CHANNELS, PERM_VIEW_CHANNELS, PERM_SEND_MESSAGES, PERM_ATTACH_FILES, PERM_MENTION_EVERYONE, check_channel_membership, check_channel_access, check_server_membership, validate_upload, ALLOWED_CHAT_EXTS, safe_error, get_session, touch_session
+from routers.moderation import blocked_by_word_filter, WORD_FILTER_MESSAGE
 from state import lobby, rooms, VoiceRoom, broadcast_room_update, broadcast_user_list, notify_channel_message, cache_user_status, update_cached_status, remove_cached_user
 import sqlite3
 import json
@@ -10,6 +11,7 @@ import re
 import urllib.request
 import datetime
 import asyncio
+import time
 
 router = APIRouter(tags=["chat"])
 
@@ -399,6 +401,12 @@ async def edit_message(data: dict):
         if not msg or (not is_owner and not is_sysadmin):
             conn.close()
             return {"status": "error", "message": "Unauthorized"}
+
+        c.execute("SELECT ch.server_id FROM channel_messages cm JOIN channels ch ON ch.id = cm.channel_id WHERE cm.id = ?", (message_id,))
+        srv = c.fetchone()
+        if srv and blocked_by_word_filter(c, srv['server_id'], user['id'], new_content or ''):
+            conn.close()
+            return {"status": "error", "message": "Düzenlemen bu sunucunun kelime filtresine takıldı ve kaydedilmedi."}
 
         # --- Save old content to edit history BEFORE updating ---
         try:
@@ -878,6 +886,28 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
 
 # --- WebSockets ---
 
+def _log_voice(room_id: str, room_name: str, username: str, action: str):
+    """
+    Append a join/leave row to voice_logs. Skipped when the channel no longer exists
+    (deleted while people were inside). The connection is always closed: a failed
+    INSERT used to leave its transaction open and lock the database for seconds.
+    """
+    vconn = None
+    try:
+        vconn = get_db_connection()
+        vconn.execute(
+            "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) "
+            "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM channels WHERE id = ?)",
+            (room_id, room_name, username, action, room_id)
+        )
+        vconn.commit()
+    except Exception as ve:
+        log_event("WARN", f"Voice log {action} failed: {ve}")
+    finally:
+        if vconn is not None:
+            vconn.close()
+
+
 async def _reject(websocket: WebSocket, code: int):
     """
     Close with an application code the client can read. Closing before accept()
@@ -1076,17 +1106,7 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
     
     log_event("CONNECT", f"{user_id} --> {room.name}")
 
-    # -- Voice Log: JOIN --
-    try:
-        vconn = get_db_connection()
-        vconn.execute(
-            "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) VALUES (?, ?, ?, ?)",
-            (room_id, room.name, user_id, 'join')
-        )
-        vconn.commit()
-        vconn.close()
-    except Exception as ve:
-        log_event("WARN", f"Voice log join failed: {ve}")
+    _log_voice(room_id, room.name, user_id, 'join')
     
     await broadcast_room_update()
     await broadcast_user_list(room_id)
@@ -1195,23 +1215,38 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
         
         log_event("DISCONNECT", f"{user_id} <-- {room.name}")
 
-        # -- Voice Log: LEAVE --
-        try:
-            vconn = get_db_connection()
-            vconn.execute(
-                "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) VALUES (?, ?, ?, ?)",
-                (room_id, room.name, user_id, 'leave')
-            )
-            vconn.commit()
-            vconn.close()
-        except Exception as ve:
-            log_event("WARN", f"Voice log leave failed: {ve}")
+        _log_voice(room_id, room.name, user_id, 'leave')
 
         await broadcast_room_update()
         await broadcast_user_list(room_id)
 
 
 # ── Room Sub-Handlers ────────────────────────────────────────────────────────
+
+# Slow mode: when each member last sent a message, per channel. Kept in memory on purpose:
+# deleting your own message must not reset the wait. A restart forgets it, which is harmless.
+_last_message_at: dict = {}
+
+
+def _slowmode_wait(channel_id: str, user_db_id: int, server_id: str, slowmode: int) -> int:
+    """Seconds the member still has to wait (0 = may send now). Records the send when allowed."""
+    if slowmode <= 0:
+        return 0
+    if check_permission(user_db_id, server_id, PERM_MANAGE_CHANNELS) or \
+            check_permission(user_db_id, server_id, PERM_MANAGE_MESSAGES):
+        return 0
+    now = time.monotonic()
+    key = (channel_id, user_db_id)
+    last = _last_message_at.get(key)
+    if last is not None and now - last < slowmode:
+        return max(1, int(slowmode - (now - last) + 0.999))
+    _last_message_at[key] = now
+    if len(_last_message_at) > 50000:  # drop entries whose wait is long over
+        cutoff = now - 21600
+        for k in [k for k, t in _last_message_at.items() if t < cutoff]:
+            _last_message_at.pop(k, None)
+    return 0
+
 
 async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, websocket):
     """Save a chat message to DB and broadcast it to the room."""
@@ -1222,7 +1257,7 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
     full_msg = None
 
     if user_row:
-        c.execute("SELECT server_id FROM channels WHERE id = ?", (room_id,))
+        c.execute("SELECT server_id, COALESCE(slowmode, 0) AS slowmode FROM channels WHERE id = ?", (room_id,))
         chan = c.fetchone()
         if chan and not check_permission(user_row['id'], chan['server_id'], PERM_SEND_MESSAGES):
             conn.close()
@@ -1232,6 +1267,27 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
         if data.get('attachment_url'):
             if chan and not check_permission(user_row['id'], chan['server_id'], PERM_ATTACH_FILES):
                 conn.close()
+                await websocket.send_text(json.dumps({"type": "error", "message": "Dosya eklemek için yetkiniz yok."}))
+                return
+
+        # Word filter before slow mode, so a blocked message doesn't use up the member's turn
+        if chan and blocked_by_word_filter(c, chan['server_id'], user_row['id'], data.get('text') or ''):
+            conn.close()
+            await websocket.send_text(json.dumps({
+                "type": "error", "code": "word_filter",
+                "text": (data.get('text') or '')[:4000], "message": WORD_FILTER_MESSAGE,
+            }))
+            return
+
+        if chan:
+            wait = _slowmode_wait(room_id, user_row['id'], chan['server_id'], int(chan['slowmode'] or 0))
+            if wait:
+                conn.close()
+                await websocket.send_text(json.dumps({
+                    "type": "error", "code": "slowmode", "retry_after": wait,
+                    "text": (data.get('text') or '')[:4000],
+                    "message": f"Yavaş mod açık: {wait} saniye sonra tekrar yazabilirsin.",
+                }))
                 return
 
         c.execute('''INSERT INTO channel_messages 

@@ -1,0 +1,66 @@
+# Quick checks on every push and pull request: the web app lints, tests and builds,
+# and the server's Python compiles and passes its tests.
+name: Kontrol
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: SafeZone-Web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: SafeZone-Web/package-lock.json
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'   # not needed to lint, test and build the web part
+      - run: npm run lint
+      - run: npm test
+      - run: npx vite build
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: SafeZone-Server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: SafeZone-Server/requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m compileall -q .
+      - run: python -m pytest -q
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kurulum betiklerinin sözdizimi
+        run: |
+          for f in install_safezone.sh update_safezone.sh install_turn.sh; do bash -n "$f"; done
+      - name: ShellCheck (yalnızca uyarı, iş akışını durdurmaz)
+        continue-on-error: true
+        run: shellcheck -S error install_safezone.sh update_safezone.sh install_turn.sh

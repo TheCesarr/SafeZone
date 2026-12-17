@@ -1,16 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { Download } from 'lucide-react';
+import { RELEASES_URL } from '../utils/links';
+
+// electron-updater hands over the GitHub release notes as HTML (or a list of them).
+// Only their text is shown; DOMParser does not run scripts.
+function notesToText(notes) {
+    const html = Array.isArray(notes) ? notes.map(n => n?.note || '').join('\n') : String(notes || '');
+    if (!html.trim()) return '';
+    const text = new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
+    return text.replace(/\s+/g, ' ').trim();
+}
 
 const UpdateNotifier = ({ colors }) => {
     const [updateStatus, setUpdateStatus] = useState(null); // 'available', 'downloading', 'downloaded'
     const [version, setVersion] = useState('');
     const [progress, setProgress] = useState(0);
+    const [notes, setNotes] = useState('');
 
     useEffect(() => {
         if (!window.SAFEZONE_API) return;
 
         window.SAFEZONE_API.onUpdateAvailable((info) => {
             setVersion(info?.version || 'Yeni Sürüm');
+            setNotes(notesToText(info?.releaseNotes));
             setUpdateStatus('available');
         });
 
@@ -21,6 +33,7 @@ const UpdateNotifier = ({ colors }) => {
 
         window.SAFEZONE_API.onUpdateDownloaded((info) => {
             setVersion(info?.version || 'Yeni Sürüm');
+            if (info?.releaseNotes) setNotes(notesToText(info.releaseNotes));
             setUpdateStatus('downloaded');
         });
     }, []);
@@ -47,6 +60,14 @@ const UpdateNotifier = ({ colors }) => {
                 {updateStatus === 'downloading' && 'Güncelleme İndiriliyor'}
                 {updateStatus === 'downloaded' && 'Güncelleme Hazır!'}
             </h3>
+
+            {notes && (
+                <div style={{ margin: '0 0 12px', fontSize: '13px', color: colors.text, lineHeight: 1.5 }}>
+                    <strong style={{ display: 'block', marginBottom: 4 }}>Neler yeni?</strong>
+                    {notes.length > 220 ? `${notes.slice(0, 220)}…` : notes}{' '}
+                    <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(version)}`} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent }}>Tüm notlar</a>
+                </div>
+            )}
 
             {updateStatus === 'available' && (
                 <p style={{ margin: 0, fontSize: '14px', color: '#b9bbbe' }}>

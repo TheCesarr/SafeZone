@@ -163,7 +163,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 20 }}>
                             <div style={cardStyle}>
                                 <h3 style={{ color: '#b9bbbe', fontSize: 14, textTransform: 'uppercase' }}>Toplam Kullanıcı</h3>
-                                <p style={{ fontSize: 36, fontWeight: 'bold', margin: '10px 0', color: '#5865F2' }}>{stats.users}</p>
+                                <p style={{ fontSize: 36, fontWeight: 'bold', margin: '10px 0', color: '#7B61FF' }}>{stats.users}</p>
                             </div>
                             <div style={cardStyle}>
                                 <h3 style={{ color: '#b9bbbe', fontSize: 14, textTransform: 'uppercase' }}>Aktif Sunucular</h3>
@@ -197,7 +197,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                                             <td style={tableCellStyle}>#{u.id}</td>
                                             <td style={tableCellStyle}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                                    <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#5865F2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                    <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#7B61FF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                                         {u.username[0].toUpperCase()}
                                                     </div>
                                                     <div>
@@ -210,7 +210,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                                             <td style={tableCellStyle}>
                                                 {u.is_sysadmin ?
                                                     <span style={{ background: '#ED4245', padding: '2px 8px', borderRadius: 4, fontSize: 12, fontWeight: 'bold' }}>ADMIN</span> :
-                                                    <span style={{ background: '#5865F2', padding: '2px 8px', borderRadius: 4, fontSize: 12 }}>ÜYE</span>
+                                                    <span style={{ background: '#7B61FF', padding: '2px 8px', borderRadius: 4, fontSize: 12 }}>ÜYE</span>
                                                 }
                                             </td>
                                             <td style={tableCellStyle}>
@@ -270,7 +270,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                                                         </button>
                                                         <button
                                                             onClick={() => handleJoinClick(s.id)}
-                                                            style={{ ...buttonStyle, background: '#5865F2' }}
+                                                            style={{ ...buttonStyle, background: '#7B61FF' }}
                                                             title="Katıl"
                                                         >
                                                             <LogIn size={14} aria-hidden="true" />
@@ -316,7 +316,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
 
                 <div style={{ padding: 20, borderTop: '1px solid #202225' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 15 }}>
-                        <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#5865F2', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>
+                        <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#7B61FF', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>
                             {authState.user.username[0].toUpperCase()}
                         </div>
                         <div style={{ overflow: 'hidden' }}>
@@ -325,7 +325,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                         </div>
                     </div>
                     {onSwitchToClient && (
-                        <button onClick={onSwitchToClient} style={{ width: '100%', padding: 10, marginBottom: 10, background: '#5865F2', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontWeight: 'bold' }}>Client UI Geç</button>
+                        <button onClick={onSwitchToClient} style={{ width: '100%', padding: 10, marginBottom: 10, background: '#7B61FF', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontWeight: 'bold' }}>Client UI Geç</button>
                     )}
                     <button onClick={onLogout} style={{ width: '100%', padding: 10, background: '#ed4245', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontWeight: 'bold' }}>Çıkış Yap</button>
                 </div>

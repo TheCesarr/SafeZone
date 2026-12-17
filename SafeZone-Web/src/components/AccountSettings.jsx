@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { getUrl } from '../utils/api';
 import toast from '../utils/toast';
 import Modal from './Modal';
+import TwoFactorSettings from './TwoFactorSettings';
 import { Globe, KeyRound, Laptop, Smartphone } from 'lucide-react';
 
 // "Hesap ve Güvenlik": active sessions (devices) + account deletion.
@@ -102,6 +103,8 @@ const AccountSettings = ({ authState, colors, signOutLocally }) => {
             </section>
 
             <ChangePasswordSection authState={authState} onChanged={load} />
+
+            <TwoFactorSettings authState={authState} />
 
             <section className="sz-set-section">
                 <h3 className="sz-set-label">Oturumlar</h3>

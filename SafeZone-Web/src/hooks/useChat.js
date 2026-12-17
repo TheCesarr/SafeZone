@@ -26,6 +26,8 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
     const typingTimeouts = useRef({});
 
     const [replyingTo, setReplyingTo] = useState(null);
+    // Slow mode: time (ms) until this user may send again in the current channel
+    const [slowmodeUntil, setSlowmodeUntil] = useState(0);
     const [activeEmojiPickerId, setActiveEmojiPickerId] = useState(null);
     const [emojiPickerPosition, setEmojiPickerPosition] = useState(null);
 
@@ -53,6 +55,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
 
         // Immediately clear messages to prevent stale content from previous channel
         setMessages([]);
+        setSlowmodeUntil(0);
         currentChannelId.current = channel.id;
 
         if (chatWs.current) chatWs.current.close();
@@ -126,6 +129,11 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
                     ? { ...m, content: msg.content, text: msg.content, edited_at: msg.edited_at || new Date().toISOString() }
                     : m
             ));
+        } else if (msg.type === 'error') {
+            if (msg.code === 'slowmode') setSlowmodeUntil(Date.now() + (Number(msg.retry_after) || 1) * 1000);
+            // The message was not sent: give the text back unless something new was typed
+            if ((msg.code === 'slowmode' || msg.code === 'word_filter') && msg.text) setInputText(cur => (cur ? cur : msg.text));
+            if (msg.message) toast.error(msg.message);
         } else if (msg.type === 'message_pinned' || msg.type === 'message_unpinned') {
             const isPinned = msg.type === 'message_pinned';
             setMessages(prev => prev.map(m =>
@@ -206,8 +214,17 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         }
     }
 
-    const sendChatMessage = (text = inputText, replyToId = null) => {
-        if (!text && !attachment) return;
+    // slowmode: the channel's wait in seconds for this user (0 when off or the user is exempt)
+    const sendChatMessage = (text = inputText, replyToId = null, slowmode = 0) => {
+        if (!text && !attachment) return false;
+        if (slowmode > 0) {
+            const left = Math.ceil((slowmodeUntil - Date.now()) / 1000);
+            if (left > 0) {
+                toast.error(`Yavaş mod açık: ${left} saniye sonra tekrar yazabilirsin.`);
+                return false;
+            }
+            setSlowmodeUntil(Date.now() + slowmode * 1000);
+        }
 
         const msg = {
             type: 'chat',
@@ -228,6 +245,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
 
         setInputText("");
         setAttachment(null);
+        return true;
     }
 
     // --- EDIT / DELETE ---
@@ -261,14 +279,20 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
 
     const submitEdit = async () => {
         try {
-            await fetch(getUrl('/message/edit'), {
+            const res = await fetch(getUrl('/message/edit'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token: authState.token, message_id: editingMessageId, content: editText })
             });
+            const data = await res.json().catch(() => ({}));
+            if (data.status && data.status !== 'success') {
+                // Keep the editor open so the text isn't lost
+                toast.error(data.message || 'Mesaj düzenlenemedi.');
+                return;
+            }
             setMessages(prev => prev.map(m => m.id === editingMessageId ? { ...m, content: editText, text: editText } : m));
             setEditingMessageId(null);
-        } catch (e) { console.error(e); }
+        } catch (e) { console.error(e); toast.error('Bağlantı hatası.'); }
     }
 
     return {
@@ -299,6 +323,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         handleFileSelect,
         handleTyping,
         sendChatMessage,
+        slowmodeUntil,
         handleDeleteMessage,
         handleMessageContextMenu,
         startEditing,

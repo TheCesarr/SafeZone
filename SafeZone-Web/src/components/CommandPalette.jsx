@@ -84,7 +84,7 @@ const CommandPalette = ({ open, onClose, servers = [], friends = [], onSelectCha
     const bg = colors?.card || '#1e1f22';
     const text = colors?.text || '#fff';
     const muted = colors?.textMuted || '#888';
-    const accent = colors?.accent || '#5865F2';
+    const accent = colors?.accent || '#7B61FF';
     const border = colors?.border || 'rgba(255,255,255,0.08)';
 
     return (

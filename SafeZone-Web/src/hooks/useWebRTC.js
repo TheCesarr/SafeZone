@@ -299,6 +299,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         Object.values(remoteAudioRefs.current).forEach(audioArray => {
             if (Array.isArray(audioArray)) {
                 audioArray.forEach(el => {
+                    if (!el) return; // an element that already left the page
                     el.srcObject = null;
                     el.pause();
                 });
@@ -592,7 +593,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             Object.values(remoteAudioRefs.current).forEach(audioArray => {
                 if (Array.isArray(audioArray)) {
                     audioArray.forEach(audio => {
-                        if (audio.setSinkId) audio.setSinkId(selectedOutputId).catch(console.error);
+                        if (audio?.setSinkId) audio.setSinkId(selectedOutputId).catch(console.error);
                     });
                 }
             });
@@ -660,7 +661,17 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
     // --- CONTROLS ---
     const toggleMute = () => {
-        if (!canSpeak || isDeafened) return;
+        if (!canSpeak) return;
+        if (isDeafened) {
+            // Clicking the mic while deafened turns sound and mic back on (it used to do nothing)
+            toggleDeafen();
+            if (isMuted) {
+                setIsMuted(false);
+                applyMic(false, false);
+                announceState({ isMuted: false });
+            }
+            return;
+        }
         const newMuted = !isMuted;
         setIsMuted(newMuted);
         SoundManager.playMute(newMuted);
@@ -675,7 +686,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
         Object.values(remoteAudioRefs.current).forEach(audioArray => {
             if (Array.isArray(audioArray)) {
-                audioArray.forEach(a => a.muted = newDeafened);
+                audioArray.forEach(a => { if (a) a.muted = newDeafened; });
             }
         });
 

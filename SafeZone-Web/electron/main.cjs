@@ -1,6 +1,7 @@
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell, protocol, net, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
 const globalPtt = require('./globalPtt.cjs');
 
@@ -133,6 +134,101 @@ ipcMain.on('notify', (event, { title, body, target }) => {
     n.show();
 });
 
+// ── Desktop settings (tray, start with Windows) ───────────────────────────────
+// Kept in userData so they survive updates. closeToTray: the ✕ button hides the window
+// to the tray instead of quitting, so a voice call keeps going.
+const DESKTOP_SETTINGS_FILE = path.join(app.getPath('userData'), 'desktop-settings.json');
+const DESKTOP_DEFAULTS = { closeToTray: true, openAtLogin: false, startMinimized: true };
+let desktopSettings = { ...DESKTOP_DEFAULTS };
+try {
+    desktopSettings = { ...DESKTOP_DEFAULTS, ...JSON.parse(fs.readFileSync(DESKTOP_SETTINGS_FILE, 'utf-8')) };
+} catch { /* first run */ }
+
+// Start-with-Windows only makes sense for the installed app (in dev it would register electron.exe)
+const canAutoStart = app.isPackaged && process.platform === 'win32';
+function applyLoginItem() {
+    if (!canAutoStart) return;
+    app.setLoginItemSettings({
+        openAtLogin: !!desktopSettings.openAtLogin,
+        args: desktopSettings.startMinimized ? ['--hidden'] : [],
+    });
+}
+ipcMain.handle('desktop-settings-get', () => ({ ...desktopSettings, canAutoStart }));
+ipcMain.handle('desktop-settings-set', (event, patch) => {
+    const next = { ...desktopSettings };
+    for (const key of Object.keys(DESKTOP_DEFAULTS)) {
+        if (patch && typeof patch[key] === 'boolean') next[key] = patch[key];
+    }
+    desktopSettings = next;
+    try { fs.writeFileSync(DESKTOP_SETTINGS_FILE, JSON.stringify(desktopSettings, null, 2)); } catch (e) { console.warn('[Electron] Could not save desktop settings:', e.message); }
+    applyLoginItem();
+    return { ...desktopSettings, canAutoStart };
+});
+
+// ── Deep links: safezone://davet/KOD ──────────────────────────────────────────
+// The website's invite page opens these. The app only pre-fills the join dialog; the
+// user still clicks "Katıl", so a link on some page can't make anyone join a server.
+// Only the regular client registers the scheme (the Admin build would fight over it).
+const { DEEP_LINK_SCHEME, parseDeepLink, deepLinkFromArgs } = require('./deeplink.cjs');
+let pendingDeepLink = null;
+
+function deliverDeepLink(link) {
+    if (!link) return;
+    pendingDeepLink = link;
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win && !win.isDestroyed()) {
+        showWindow(win);
+        win.webContents.send('deep-link', link);
+    }
+}
+// The page asks once it is ready (the link may have arrived before it loaded)
+ipcMain.handle('deep-link-take', () => { const l = pendingDeepLink; pendingDeepLink = null; return l; });
+ipcMain.on('deep-link-done', () => { pendingDeepLink = null; });
+
+if (buildConfig.type !== 'admin') {
+    if (process.defaultApp) {
+        // Dev: `electron .` needs the script path so Windows can relaunch it
+        if (process.argv.length >= 2) app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+        app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+    }
+}
+app.on('open-url', (event, url) => { event.preventDefault(); deliverDeepLink(parseDeepLink(url)); }); // macOS
+pendingDeepLink = deepLinkFromArgs(process.argv);
+
+// ── Tray ──────────────────────────────────────────────────────────────────────
+let tray = null;
+let isQuitting = false;
+let trayHintShown = false;
+
+function showWindow(win) {
+    win = win || BrowserWindow.getAllWindows()[0];
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+}
+
+function trayIconPath() {
+    return app.isPackaged ? path.join(__dirname, '../dist/icon.png') : path.join(__dirname, '../public/icon.png');
+}
+
+function createTray() {
+    if (tray) return;
+    const image = nativeImage.createFromPath(trayIconPath());
+    tray = new Tray(image.isEmpty() ? image : image.resize({ width: 16, height: 16, quality: 'best' }));
+    tray.setToolTip(buildConfig.type === 'admin' ? 'SafeZone Admin' : 'SafeZone');
+    tray.setContextMenu(Menu.buildFromTemplate([
+        { label: "SafeZone'u Aç", click: () => showWindow() },
+        { type: 'separator' },
+        { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => showWindow());
+    tray.on('double-click', () => showWindow());
+}
+
+app.on('before-quit', () => { isQuitting = true; });
+
 // Screen Sources for picker UI
 ipcMain.handle('get-sources', async () => {
     try {
@@ -151,18 +247,78 @@ ipcMain.handle('get-sources', async () => {
     }
 });
 
+// ── App protocol ──────────────────────────────────────────────────────────────
+// The packaged app is served from app://safezone instead of file://: a real origin lets
+// web security (same-origin policy, CORS) stay on, and file:// pages get extra rights
+// to local files that the app never needs. The server allows this origin.
+const APP_ORIGIN = 'app://safezone';
+const DIST_DIR = path.join(__dirname, '../dist');
+protocol.registerSchemesAsPrivileged([{
+    scheme: 'app',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+}]);
+
+function registerAppProtocol() {
+    protocol.handle('app', (request) => {
+        const url = new URL(request.url);
+        if (url.host !== 'safezone') return new Response('Not found', { status: 404 });
+        if (url.pathname === '/__migrate') {
+            return new Response('<!doctype html><title>SafeZone</title>', { headers: { 'content-type': 'text/html' } });
+        }
+        const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+        const file = path.normalize(path.join(DIST_DIR, rel));
+        // Never serve anything outside dist/ (e.g. app://safezone/../../secret)
+        if (file !== DIST_DIR && !file.startsWith(DIST_DIR + path.sep)) return new Response('Not found', { status: 404 });
+        return net.fetch(pathToFileURL(file).toString());
+    });
+}
+
+// Earlier versions ran from file://, so their localStorage (session, theme, key binds,
+// folders...) belongs to that origin. Copy it once to app://safezone so nobody has to log
+// in again or lose settings after updating. Keys already set on the new origin win.
+async function migrateFileStorage() {
+    const mark = path.join(app.getPath('userData'), 'storage-migrated-v1');
+    if (fs.existsSync(mark)) return;
+    const blank = path.join(app.getPath('userData'), 'storage-migrate.html');
+    const hidden = { show: false, webPreferences: { contextIsolation: true, sandbox: true } };
+    try {
+        fs.writeFileSync(blank, '<!doctype html><title>SafeZone</title>');
+        const reader = new BrowserWindow(hidden);
+        await reader.loadFile(blank);
+        const raw = await reader.webContents.executeJavaScript(
+            'JSON.stringify(Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])))');
+        reader.destroy();
+        const entries = JSON.parse(raw || '{}');
+        if (Object.keys(entries).length > 0) {
+            const writer = new BrowserWindow(hidden);
+            await writer.loadURL(`${APP_ORIGIN}/__migrate`);
+            await writer.webContents.executeJavaScript(
+                `(() => { const d = ${JSON.stringify(entries)}; for (const [k, v] of Object.entries(d)) { if (localStorage.getItem(k) === null) localStorage.setItem(k, v); } return true; })()`);
+            writer.destroy();
+        }
+        fs.writeFileSync(mark, new Date().toISOString());
+        console.log(`[Electron] Moved ${Object.keys(entries).length} saved settings to ${APP_ORIGIN}`);
+    } catch (e) {
+        console.warn('[Electron] Settings migration failed (will try again next start):', e.message);
+    } finally {
+        try { fs.unlinkSync(blank); } catch { /* already gone */ }
+    }
+}
+
 // ── Window ────────────────────────────────────────────────────────────────────
-function createWindow() {
+async function createWindow() {
     const win = new BrowserWindow({
         width: 1200,
         height: 800,
         webPreferences: {
             nodeIntegration: false,
-            contextIsolation: false,
+            contextIsolation: true,   // the page can't reach the preload's Electron objects
+            sandbox: true,
             preload: path.join(__dirname, 'preload.cjs'),
-            webSecurity: false
+            webSecurity: true         // same-origin policy and CORS stay on
         },
         title: `SafeZone ${buildConfig.type === 'admin' ? 'Admin' : 'Client'}`,
+        icon: trayIconPath(),
         backgroundColor: '#121212',
         show: false,
         autoHideMenuBar: true
@@ -171,16 +327,19 @@ function createWindow() {
     const isPackaged = app.isPackaged;
 
     if (isPackaged) {
-        win.loadFile(path.join(__dirname, '../dist/index.html'));
-        console.log('[Electron] Loaded production file');
+        await migrateFileStorage();
+        win.loadURL(`${APP_ORIGIN}/index.html`);
+        console.log('[Electron] Loaded production build');
     } else {
         const devUrl = 'http://localhost:5173';
         console.log(`[Electron] Loading Development URL: ${devUrl}`);
         win.loadURL(devUrl);
     }
 
+    // Started with Windows (--hidden): stay in the tray until the user opens it
+    const startHidden = process.argv.includes('--hidden') && desktopSettings.startMinimized;
     win.once('ready-to-show', () => {
-        win.show();
+        if (!startHidden) win.show();
         if (isPackaged) {
             autoUpdater.checkForUpdatesAndNotify();
         }
@@ -189,11 +348,40 @@ function createWindow() {
     win.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
         console.error(`[Electron] Failed to load: ${errorDescription} (${errorCode})`);
         if (errorCode === -102 || errorCode === -118) {
-            setTimeout(() => isPackaged ? win.reload() : win.loadURL('http://localhost:5173'), 1000);
+            setTimeout(() => isPackaged ? win.loadURL(`${APP_ORIGIN}/index.html`) : win.loadURL('http://localhost:5173'), 1000);
         }
     });
 
     win.setMenuBarVisibility(false);
+
+    // ✕ hides to the tray (voice keeps running); "Çıkış" in the tray menu really quits
+    win.on('close', (event) => {
+        if (isQuitting || !desktopSettings.closeToTray || !tray) return;
+        event.preventDefault();
+        win.hide();
+        if (!trayHintShown && Notification.isSupported()) {
+            trayHintShown = true;
+            new Notification({ title: 'SafeZone arka planda çalışıyor', body: 'Tamamen kapatmak için sistem tepsisindeki simgeye sağ tıklayıp Çıkış de.', silent: true }).show();
+        }
+    });
+
+    // Links and window.open never open a new Electron window or replace the app:
+    // http(s) goes to the system browser, anything else is dropped.
+    const openOutside = (url) => {
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    };
+    win.webContents.setWindowOpenHandler(({ url }) => {
+        openOutside(url);
+        return { action: 'deny' };
+    });
+    win.webContents.on('will-navigate', (event, url) => {
+        // Reloads of the app itself are fine; leaving it is not
+        const sameApp = isPackaged ? url.startsWith(`${APP_ORIGIN}/`) : url.startsWith('http://localhost:5173');
+        if (!sameApp) {
+            event.preventDefault();
+            openOutside(url);
+        }
+    });
 
     win.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
         desktopCapturer.getSources({ types: ['screen', 'window'] }).then((sources) => {
@@ -212,16 +400,19 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
     app.quit();
 } else {
-    app.on('second-instance', (event, commandLine, workingDirectory) => {
-        // Someone tried to run a second instance, focus our window instead.
-        const mainWindow = BrowserWindow.getAllWindows()[0];
-        if (mainWindow) {
-            if (mainWindow.isMinimized()) mainWindow.restore();
-            mainWindow.focus();
-        }
+    app.on('second-instance', (event, commandLine) => {
+        // A second launch (desktop shortcut, or a safezone:// link on Windows) shows our window
+        const link = deepLinkFromArgs(commandLine);
+        if (link) deliverDeepLink(link);
+        else showWindow();
     });
 
-    app.whenReady().then(createWindow);
+    app.whenReady().then(() => {
+        registerAppProtocol();
+        createTray();
+        applyLoginItem();
+        return createWindow();
+    });
 }
 
 app.on('will-quit', () => {

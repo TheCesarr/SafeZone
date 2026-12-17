@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo, lazy, Suspense } from 'react';
 import { AtSign, Hash, Home, MessageSquareText, Volume2 } from 'lucide-react';
 import { useAuthContext } from './contexts/AuthContext';
 import { useUIContext } from './contexts/UIContext';
@@ -7,6 +7,8 @@ import { useChatContext } from './contexts/ChatContext';
 import { useVoiceContext } from './contexts/VoiceContext';
 import { useLobbyContext } from './contexts/LobbyContext';
 import toast from './utils/toast';
+import { copyInvite } from './utils/copyInvite';
+import { extractInviteCode } from './utils/links';
 import { PERMISSIONS, hasPermission } from './utils/permissions';
 
 import ServerSidebar from './components/ServerSidebar';
@@ -16,9 +18,14 @@ import MemberList from './components/MemberList';
 import VoiceRoom from './components/VoiceRoom';
 import FriendsDashboard from './components/FriendsDashboard';
 import ChannelSettingsModal from './components/ChannelSettingsModal';
-import ServerSettings from './components/ServerSettings';
-import SettingsPanel from './components/SettingsPanel';
-import AdminDashboard from './components/AdminDashboard';
+import ReportModal from './components/ReportModal';
+import { preloadEmojiPickerWhenIdle } from './utils/lazyEmojiPicker';
+
+// Opened on demand: kept out of the startup bundle
+import ErrorBoundary from './components/ErrorBoundary';
+const ServerSettings = lazy(() => import('./components/ServerSettings'));
+const SettingsPanel = lazy(() => import('./components/SettingsPanel'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 import CommandPalette from './components/CommandPalette';
 import StreamOverlay from './components/StreamOverlay';
 import Modal from './components/Modal';
@@ -72,6 +79,7 @@ const AppLayout = () => {
 
     const [showSettings, setShowSettings] = useState(false);
     const [showServerSettings, setShowServerSettings] = useState(false);
+    const [reportMessage, setReportMessage] = useState(null); // channel message being reported
 
     const [channelListWidth, setChannelListWidth] = useState(240);
     const [memberListWidth] = useState(240);
@@ -117,6 +125,8 @@ const AppLayout = () => {
         window.addEventListener('safezone:navigate', onNavigate);
         return () => window.removeEventListener('safezone:navigate', onNavigate);
     }, []);
+    // The emoji picker is code-split; fetch it in the background once the app is idle
+    useEffect(() => { preloadEmojiPickerWhenIdle(); }, []);
 
     // --- Channel selection effect ---
     useEffect(() => {
@@ -261,13 +271,21 @@ const AppLayout = () => {
 
     const handleShareServer = useCallback((serverId) => {
         const srv = serverData.myServers.find(s => s.id === serverId);
-        if (srv?.invite_code) {
-            navigator.clipboard.writeText(srv.invite_code)
-                .then(() => toast.success(`Davet kodu kopyalandı: ${srv.invite_code}`))
-                .catch(() => toast.info(`Davet kodu: ${srv.invite_code}`));
-        }
+        if (srv?.invite_code) copyInvite(srv.invite_code);
         setContextMenu(null);
     }, [serverData.myServers]);
+
+    // safezone://davet/KOD from the website: open the join dialog with the code filled in.
+    // The user still confirms with "Katıl"; a link never joins a server on its own.
+    useEffect(() => {
+        if (!window.SAFEZONE_API?.onDeepLink) return undefined;
+        return window.SAFEZONE_API.onDeepLink((link) => {
+            if (link?.type !== 'invite' || !link.code) return;
+            setShowCreateServer(false);
+            setModalInput(link.code);
+            setShowJoinServer(true);
+        });
+    }, []);
 
     useEffect(() => { const c = () => setContextMenu(null); if (contextMenu) document.addEventListener('click', c); return () => document.removeEventListener('click', c); }, [contextMenu]);
     useEffect(() => { const c = () => setUserContextMenu(null); if (userContextMenu) document.addEventListener('click', c); return () => document.removeEventListener('click', c); }, [userContextMenu]);
@@ -275,13 +293,15 @@ const AppLayout = () => {
     // --- Admin View ---
     if (authState.user?.is_sysadmin && adminView && buildType === 'admin') {
         return (
-            <AdminDashboard
-                authState={authState}
-                onLogout={doLogout}
-                colors={colors}
-                onJoinServer={(server) => { setAdminView(false); if (server) serverData.selectServer(server); }}
-                onSwitchToClient={() => setAdminView(false)}
-            />
+            <Suspense fallback={<div className="sz-lazy-screen" role="status">Yönetim paneli yükleniyor…</div>}>
+                <AdminDashboard
+                    authState={authState}
+                    onLogout={doLogout}
+                    colors={colors}
+                    onJoinServer={(server) => { setAdminView(false); if (server) serverData.selectServer(server); }}
+                    onSwitchToClient={() => setAdminView(false)}
+                />
+            </Suspense>
         );
     }
 
@@ -416,6 +436,7 @@ const AppLayout = () => {
                                 inputText={chat.inputText}
                                 setInputText={chat.setInputText}
                                 onSendMessage={chat.sendChatMessage}
+                                slowmodeUntil={chat.slowmodeUntil}
                                 onSendDM={() => { lobby.sendDM(chat.inputText); chat.setInputText(''); }}
                                 handleTyping={lobby.selectedDM ? lobby.sendDMTyping : chat.handleTyping}
                                 typingUsers={lobby.selectedDM ? (lobby.dmTypingUser ? new Set([lobby.dmTypingUser]) : new Set()) : chat.typingUsers}
@@ -540,6 +561,8 @@ const AppLayout = () => {
                     ref={el => {
                         if (!webrtc.remoteAudioRefs?.current) return;
                         const key = user.uuid || user.username;
+                        // Unmounting (they left): drop the entry so no loop meets a null element
+                        if (!el) { delete webrtc.remoteAudioRefs.current[key]; return; }
                         if (!webrtc.remoteAudioRefs.current[key]) webrtc.remoteAudioRefs.current[key] = [];
                         webrtc.remoteAudioRefs.current[key][0] = el;
                         if (el && webrtc.remoteStreams && webrtc.remoteStreams[key]) {
@@ -570,11 +593,11 @@ const AppLayout = () => {
 
             {showJoinServer && (
                 <Modal title="Sunucuya Katıl" onClose={() => { setShowJoinServer(false); setModalInput(''); }} colors={colors}>
-                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Arkadaşının attığı davet kodunu gir.</p>
-                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
+                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Arkadaşının attığı davet kodunu ya da linkini yapıştır.</p>
+                    <input autoFocus type="text" placeholder="Davet kodu veya linki" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(extractInviteCode(modalInput)); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
                         <button onClick={() => { setShowJoinServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: colors.text, border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
+                        <button onClick={async () => { const ok = await serverData.handleJoinServer(extractInviteCode(modalInput)); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
                     </div>
                 </Modal>
             )}
@@ -594,7 +617,10 @@ const AppLayout = () => {
             )}
 
 
-            {/* SETTINGS */}
+            {/* SETTINGS (code-split: fetched the first time it is opened) */}
+            {showSettings && (
+            <ErrorBoundary title="Ayarlar açılamadı" onClose={() => setShowSettings(false)}>
+            <Suspense fallback={null}>
             <SettingsPanel
                 show={showSettings}
                 onClose={() => setShowSettings(false)}
@@ -619,15 +645,23 @@ const AppLayout = () => {
                 setIsPTTMode={setIsPTTMode}
                 getFriendlyName={getFriendlyName}
             />
+            </Suspense>
+            </ErrorBoundary>
+            )}
 
             {showServerSettings && (
-                <ServerSettings
-                    server={serverData.selectedServer}
-                    onClose={() => setShowServerSettings(false)}
-                    authState={authState}
-                    colors={colors}
-                    onRolesChanged={() => { serverData.fetchRoles(serverData.selectedServer?.id); serverData.fetchMembers(serverData.selectedServer?.id); }}
-                />
+                <ErrorBoundary title="Sunucu ayarları açılamadı" onClose={() => setShowServerSettings(false)}>
+                <Suspense fallback={null}>
+                    <ServerSettings
+                        server={serverData.selectedServer}
+                        onClose={() => setShowServerSettings(false)}
+                        authState={authState}
+                        colors={colors}
+                        onRolesChanged={() => { serverData.fetchRoles(serverData.selectedServer?.id); serverData.fetchMembers(serverData.selectedServer?.id); }}
+                        onServerUpdated={serverData.fetchServers}
+                    />
+                </Suspense>
+                </ErrorBoundary>
             )}
 
             {/* CONTEXT MENUS */}
@@ -671,10 +705,22 @@ const AppLayout = () => {
             )}
 
             <UserContextMenu
-                contextMenu={userContextMenu}
+                // Roles come from the live member list, so the submenu ticks update right after a change
+                contextMenu={userContextMenu?.user ? {
+                    ...userContextMenu,
+                    user: {
+                        ...userContextMenu.user,
+                        roles: serverData.serverMembers.find(m => m.username === userContextMenu.user.username)?.roles ?? userContextMenu.user.roles,
+                    },
+                } : userContextMenu}
                 onAddFriend={(u) => serverData.addFriend(u.username + '#' + (u.discriminator || '0000'))}
                 onBlock={serverData.blockUser}
-                onCopyId={(id) => { navigator.clipboard.writeText(id); setUserContextMenu(null); }}
+                onCopyId={(id) => {
+                    if (id) navigator.clipboard.writeText(id).then(() => toast.success('Kullanıcı ID kopyalandı.')).catch(() => toast.error('Kopyalanamadı.'));
+                    setUserContextMenu(null);
+                }}
+                isFriend={!!userContextMenu?.user && serverData.friends.some(f => f.username === userContextMenu.user.username)}
+                isSelf={!!userContextMenu?.user && userContextMenu.user.username === authState.user?.username}
                 onMute={handleRemoteMute}
                 onVolumeChange={handleRemoteVolume}
                 volume={userContextMenu?.user ? getUserVolume(userContextMenu.user.uuid || userContextMenu.user.username) : 1}
@@ -713,11 +759,29 @@ const AppLayout = () => {
                         const data = await res.json();
                         if (data.status === 'success') {
                             chat.setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: !isPinned } : m));
+                            toast.success(isPinned ? 'Sabitleme kaldırıldı.' : 'Mesaj sabitlendi.');
+                        } else {
+                            toast.error(data.message || 'İşlem başarısız.');
                         }
-                    } catch (e) { console.error(e); }
+                    } catch (e) { console.error(e); toast.error('Bağlantı hatası.'); }
                     setTimeout(() => chat.setMessageContextMenu(null), 0);
                 }}
+                onCopyId={(id) => {
+                    navigator.clipboard?.writeText(id).then(() => toast.success('Mesaj ID kopyalandı.')).catch(() => toast.error('Kopyalanamadı.'));
+                    chat.setMessageContextMenu(null);
+                }}
+                onReport={lobby.selectedDM ? undefined : (msg) => { setReportMessage(msg); setTimeout(() => chat.setMessageContextMenu(null), 0); }}
             />
+
+            {reportMessage && (
+                <ReportModal
+                    message={reportMessage}
+                    senderName={serverData.serverMembers?.find(m => m.username === reportMessage.sender)?.display_name}
+                    authToken={authState.token}
+                    colors={colors}
+                    onClose={() => setReportMessage(null)}
+                />
+            )}
 
             {/* Screen Share Overlay */}
             {webrtc.isScreenSharing && webrtc.screenStreamRef.current && serverData.selectedChannel?.type !== 'voice' && (

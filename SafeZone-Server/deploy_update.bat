@@ -7,7 +7,8 @@ echo.
 echo Yeni deploy adimlari:
 echo  1. Degisiklikleri commit et: git add . ve git commit -m "mesaj"
 echo  2. GitHub'a gonder: git push
-echo  3. Sunucuya SSH ile baglan: ssh root@31.57.156.201
-echo  4. Sunucuda guncelle: cd /root/SafeZone ve ./update_safezone.sh
+echo  3. Sunucuya SSH ile baglan: ssh yonetici@SUNUCU_IP
+echo  4. Sunucuda guncelle: sudo bash /opt/safezone/update_safezone.sh
+echo  Ayrinti: SUNUCU_KURULUM.md
 echo.
 pause

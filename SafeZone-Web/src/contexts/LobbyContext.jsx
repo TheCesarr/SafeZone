@@ -11,7 +11,7 @@ const LobbyContext = createContext(null);
 export const LobbyProvider = ({ children }) => {
     const { authState, signOutLocally } = useAuthContext();
     const { unread, showToast } = useUIContext();
-    const { fetchServers, fetchFriends, setServerMembers } = useServerContext();
+    const { fetchServers, fetchFriends, setServerMembers, setFriends, fetchMembers, selectedServer } = useServerContext();
     const { uuid } = useChatContext();
     const notifications = useNotificationContext();
 
@@ -35,6 +35,20 @@ export const LobbyProvider = ({ children }) => {
                     }
                 }
                 return m;
+            });
+            return changed ? next : prev;
+        });
+        // Friends list: name, avatar and custom status follow live too (status comes from userStatuses)
+        setFriends(prev => {
+            let changed = false;
+            const next = prev.map(f => {
+                const up = usersArray.find(u => u.username === f.username);
+                if (up && (f.display_name !== up.display_name || f.avatar_url !== up.avatar_url ||
+                    f.avatar_color !== up.avatar_color || f.custom_status !== up.custom_status)) {
+                    changed = true;
+                    return { ...f, display_name: up.display_name, avatar_url: up.avatar_url, avatar_color: up.avatar_color, custom_status: up.custom_status };
+                }
+                return f;
             });
             return changed ? next : prev;
         });
@@ -65,6 +79,11 @@ export const LobbyProvider = ({ children }) => {
             }),
             onDirectMessage: notifications.handleDirectMessage,
             onFriendsChanged: fetchFriends,
+            // Servers / channels / members changed somewhere: reload the list and the open server's members
+            onServersChanged: async () => {
+                const servers = await fetchServers();
+                if (selectedServer && servers?.some(s => s.id === selectedServer.id)) fetchMembers(selectedServer.id);
+            },
             onSessionRevoked: () => signOutLocally('Bu cihazdaki oturum kapatıldı. Devam etmek için tekrar giriş yap.'),
         }
     );

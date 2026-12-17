@@ -6,9 +6,10 @@ from utils import log_event, LOG_FILE, logger
 import uvicorn
 import os
 import datetime
+from urllib.parse import quote
 
 # Routers
-from routers import auth, server, channel, friends, chat, user, admin, voice
+from routers import auth, server, channel, friends, chat, user, admin, voice, moderation, twofa, recovery
 
 # App Init
 app = FastAPI(title="SafeZone Backend", version="1.0.3")
@@ -32,9 +33,32 @@ ALLOWED_ORIGINS = (
         "http://localhost",
         "http://31.57.156.201",
         "https://31.57.156.201",
-        "app://.",           # Electron renderer
+        "app://safezone",    # Electron renderer (packaged app, app:// protocol)
+        "app://.",
     ]
 )
+
+class TokenHeaderMiddleware:
+    """Lets clients send the session token in the X-SafeZone-Token header instead of the URL
+    (URLs end up in proxy and access logs). The endpoints keep reading `token` as before:
+    the header is turned into that query parameter on a copy of the request scope, so the
+    server's own access log still sees the URL without it. A header wins over a URL token."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            token = next((v for k, v in scope.get("headers", []) if k == b"x-safezone-token"), None)
+            if token:
+                qs = scope.get("query_string", b"")
+                params = [p for p in qs.split(b"&") if p and not p.startswith(b"token=")]
+                params.append(b"token=" + quote(token.decode("latin-1"), safe="").encode("ascii"))
+                scope = {**scope, "query_string": b"&".join(params)}
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(TokenHeaderMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,6 +98,9 @@ app.include_router(chat.router)
 app.include_router(user.router)
 app.include_router(admin.router)
 app.include_router(voice.router)
+app.include_router(moderation.router)
+app.include_router(twofa.router)
+app.include_router(recovery.router)
 
 @app.get("/")
 async def root():

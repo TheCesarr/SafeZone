@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SafeZone daveti</title>
+  <meta name="description" content="Bir SafeZone sunucusuna davet edildin. Uygulamada aç ya da ücretsiz indir.">
+  <meta name="theme-color" content="#07060d">
+  <meta name="robots" content="noindex">
+  <meta property="og:title" content="SafeZone'a davet edildin">
+  <meta property="og:description" content="Uygulamada aç ya da Windows için ücretsiz indir.">
+  <meta property="og:image" content="https://thecesarr.github.io/SafeZone/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="../assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script>document.documentElement.classList.add('js')</script>
+</head>
+<body class="subpage">
+  <div class="bg" aria-hidden="true">
+    <div class="bg-aurora"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+    <div class="bg-grid"></div>
+    <canvas id="stars"></canvas>
+  </div>
+
+  <header class="nav" id="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="../" aria-label="SafeZone ana sayfa"><img src="../assets/logo.svg" alt="" width="30" height="30"><span>SafeZone</span></a>
+      <a class="btn btn-sm btn-ghost nav-back" href="../">Ana sayfa</a>
+    </div>
+  </header>
+
+  <main class="page invite-page">
+    <div class="wrap">
+      <section class="invite-card card reveal" id="invite" aria-live="polite">
+        <img class="invite-logo" src="../assets/logo.svg" alt="" width="72" height="72">
+
+        <div class="invite-ok">
+          <p class="kicker">Davet</p>
+          <h1>Bir sunucuya<br><span class="grad">davet edildin.</span></h1>
+          <p class="invite-lead">SafeZone yüklüyse aşağıdaki düğmeyle aç; davet kodu katılma penceresine kendiliğinden yazılır.</p>
+          <div class="invite-code" role="group" aria-label="Davet kodu">
+            <small>DAVET KODU</small>
+            <b id="code">——</b>
+            <button type="button" class="copy" id="copy">Kopyala</button>
+          </div>
+          <div class="cta">
+            <a class="btn btn-lg btn-primary" id="open" href="#">SafeZone'da Aç</a>
+            <a class="btn btn-lg btn-ghost" data-download href="https://github.com/TheCesarr/SafeZone/releases/latest">Uygulamayı İndir</a>
+          </div>
+          <p class="invite-hint" id="hint" hidden>
+            Uygulama açılmadı mı? Önce <a data-download href="https://github.com/TheCesarr/SafeZone/releases/latest">SafeZone'u indirip kur</a>,
+            sonra bu sayfaya geri dönüp tekrar <em>SafeZone'da Aç</em>'a bas. Ya da uygulamada
+            <em>Davet Koduyla Katıl</em>'a tıklayıp kodu yapıştır.
+          </p>
+          <p class="meta"><span data-version>Son sürüm</span> · Ücretsiz · Windows 10 ve 11</p>
+        </div>
+
+        <div class="invite-bad" hidden>
+          <h1>Davet bulunamadı</h1>
+          <p class="invite-lead">Bu linkte geçerli bir davet kodu yok. Linki gönderen kişiden yeni bir davet iste.</p>
+          <div class="cta"><a class="btn btn-lg btn-primary" href="../">Ana sayfaya dön</a></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <a class="brand" href="../"><img src="../assets/logo.svg" alt="" width="24" height="24"><span>SafeZone</span></a>
+      <nav aria-label="Alt menü" class="foot-links">
+        <a href="../gizlilik/">Gizlilik</a>
+        <a href="../kosullar/">Kullanım Koşulları</a>
+        <a href="https://github.com/TheCesarr/SafeZone" rel="noopener">GitHub</a>
+      </nav>
+      <small>© <span id="year">2026</span> SafeZone</small>
+    </div>
+  </footer>
+
+  <script src="../assets/site.js" defer></script>
+  <script src="../assets/davet.js" defer></script>
+</body>
+</html>

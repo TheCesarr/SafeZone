@@ -1,4 +1,4 @@
-const { ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 // ── Event Buffer ──────────────────────────────────────────────────────────────
 // Update events can fire before the React component mounts.
@@ -23,8 +23,9 @@ function onBuffered(channel, cb) {
     ipcRenderer.on(channel, (event, data) => cb(data));
 }
 
-// Expose API to renderer
-window.SAFEZONE_API = {
+// Expose API to renderer. With contextIsolation the page only ever sees these functions,
+// never ipcRenderer or anything else from this (preload) world.
+contextBridge.exposeInMainWorld('SAFEZONE_API', {
     getBuildType: () => ipcRenderer.invoke('get-build-type'),
     // Global push-to-talk (system-wide key hook in the main process).
     // setGlobalPttKey resolves to true when the key is watched globally.
@@ -51,4 +52,17 @@ window.SAFEZONE_API = {
     onUpdateProgress: (cb) => onBuffered('update-progress', cb),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
-};
+
+    // Tray / start with Windows: { closeToTray, openAtLogin, startMinimized, canAutoStart }
+    getDesktopSettings: () => ipcRenderer.invoke('desktop-settings-get'),
+    setDesktopSettings: (patch) => ipcRenderer.invoke('desktop-settings-set', patch),
+
+    // safezone://davet/KOD links. cb gets { type: 'invite', code }; a link that arrived
+    // before the page was ready is delivered first. Returns an unsubscribe function.
+    onDeepLink: (cb) => {
+        const handler = (_e, link) => { ipcRenderer.send('deep-link-done'); cb(link); };
+        ipcRenderer.on('deep-link', handler);
+        ipcRenderer.invoke('deep-link-take').then(link => { if (link) cb(link); }).catch(() => {});
+        return () => ipcRenderer.removeListener('deep-link', handler);
+    },
+});

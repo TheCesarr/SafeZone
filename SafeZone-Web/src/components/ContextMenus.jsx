@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-    Bell, BellOff, Check, ChevronDown, ChevronRight, CirclePlus, Copy, Gavel, LogOut, Pencil, Settings,
+    Bell, BellOff, Check, ChevronDown, ChevronRight, CirclePlus, Copy, Flag, Gavel, LogOut, Pencil, Settings,
     Pin, PinOff, Reply, ShieldBan, SmilePlus, Tag, Trash2, UserMinus, UserPlus,
 } from 'lucide-react';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
@@ -181,13 +181,21 @@ export const ChannelContextMenu = ({ contextMenu, onDelete, onEdit, myPermission
     );
 };
 
-export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, onMute, onVolumeChange, volume = 1, isMuted = false, myPermissions, onKick, onBan, onAssignRole, onUnassignRole, serverRoles }) => {
+export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, onMute, onVolumeChange, volume = 1, isMuted = false, myPermissions, onKick, onBan, onAssignRole, onUnassignRole, serverRoles, isFriend = false, isSelf = false }) => {
     const [showRoleSubmenu, setShowRoleSubmenu] = useState(false);
     const [submenuFlip, setSubmenuFlip] = useState(false); // true = open left
     const hideTimer = React.useRef(null);
 
     const openSubmenu = () => { clearTimeout(hideTimer.current); setShowRoleSubmenu(true); };
     const closeSubmenu = () => { hideTimer.current = setTimeout(() => setShowRoleSubmenu(false), 100); };
+
+    // Every newly opened menu starts with the roles submenu closed
+    const menuKey = contextMenu?.user ? `${contextMenu.user.username}@${contextMenu.x},${contextMenu.y}` : null;
+    const [lastMenuKey, setLastMenuKey] = useState(menuKey);
+    if (menuKey !== lastMenuKey) {
+        setLastMenuKey(menuKey);
+        setShowRoleSubmenu(false);
+    }
 
     if (!contextMenu?.user) return null;
 
@@ -204,7 +212,7 @@ export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, o
             </div>
 
             {/* Per-user volume for people in the voice room */}
-            {onMute && (
+            {onMute && !isSelf && (
                 <>
                     <MenuItem
                         label="Sessize Al"
@@ -229,14 +237,23 @@ export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, o
                 </>
             )}
 
-            <MenuItem label="Arkadaş Ekle" icon={UserPlus} onClick={() => onAddFriend(contextMenu.user)} />
-            <MenuItem label="ID Kopyala" icon={Copy} onClick={() => onCopyId(contextMenu.user.id || contextMenu.user.uuid)} />
+            {!isFriend && !isSelf && <MenuItem label="Arkadaş Ekle" icon={UserPlus} onClick={() => onAddFriend(contextMenu.user)} />}
+            {/* Member objects carry user_id, friends/DM objects carry id */}
+            <MenuItem label="ID Kopyala" icon={Copy} onClick={() => onCopyId(String(contextMenu.user.user_id ?? contextMenu.user.id ?? contextMenu.user.uuid ?? ''))} />
 
             {canManageRoles && serverRoles && serverRoles.length > 0 && (
                 <>
                     <Divider />
                     <div style={{ position: 'relative' }} onMouseEnter={openSubmenu} onMouseLeave={closeSubmenu}>
-                        <MenuItem label="Roller" icon={Tag} right={<ChevronRight size={14} aria-hidden="true" />} expanded={showRoleSubmenu} />
+                        <MenuItem
+                            label="Roller"
+                            icon={Tag}
+                            right={<ChevronRight size={14} aria-hidden="true" />}
+                            expanded={showRoleSubmenu}
+                            // Click / Enter opens it too (hover alone left keyboard and touch users out,
+                            // and a click used to close the whole menu)
+                            onClick={(e) => { e.stopPropagation(); clearTimeout(hideTimer.current); setShowRoleSubmenu(true); }}
+                        />
 
                         {showRoleSubmenu && (
                             <div
@@ -292,15 +309,19 @@ export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, o
                 </>
             )}
 
-            <Divider />
-            {canKick && onKick && <MenuItem label="Sunucudan At" icon={UserMinus} danger onClick={() => onKick(contextMenu.user)} />}
-            {canBan && onBan && <MenuItem label="Sunucudan Yasakla" icon={Gavel} danger onClick={() => onBan(contextMenu.user)} />}
-            <MenuItem label="Engelle" icon={ShieldBan} danger onClick={() => onBlock(contextMenu.user)} />
+            {!isSelf && (
+                <>
+                    <Divider />
+                    {canKick && onKick && <MenuItem label="Sunucudan At" icon={UserMinus} danger onClick={() => onKick(contextMenu.user)} />}
+                    {canBan && onBan && <MenuItem label="Sunucudan Yasakla" icon={Gavel} danger onClick={() => onBan(contextMenu.user)} />}
+                    <MenuItem label="Engelle" icon={ShieldBan} danger onClick={() => onBlock(contextMenu.user)} />
+                </>
+            )}
         </div>
     );
 };
 
-export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onReactClick, onPin, myPermissions }) => {
+export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onReactClick, onPin, onCopyId, onReport, myPermissions }) => {
     if (!contextMenu) return null;
     const isMe = contextMenu.msg.sender === contextMenu.currentUser?.username;
     const canManageMessages = myPermissions ? hasPermission(myPermissions, PERMISSIONS.MANAGE_MESSAGES) : false;
@@ -317,12 +338,18 @@ export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onR
             {(canEdit || canDelete) && <Divider />}
             {canEdit && <MenuItem label="Mesajı Düzenle" icon={Pencil} onClick={() => onEdit(contextMenu.msg)} />}
             {canDelete && <MenuItem label="Mesajı Sil" icon={Trash2} danger onClick={() => onDelete(contextMenu.msg)} />}
+            {!isMe && onReport && (
+                <>
+                    {!(canEdit || canDelete) && <Divider />}
+                    <MenuItem label="Mesajı Bildir" icon={Flag} danger onClick={() => onReport(contextMenu.msg)} />
+                </>
+            )}
             <Divider />
             <MenuItem
                 label="Mesaj ID'sini Kopyala"
                 icon={Copy}
                 muted
-                onClick={() => { navigator.clipboard?.writeText(String(contextMenu.msg.id)); }}
+                onClick={() => onCopyId?.(String(contextMenu.msg.id))}
             />
         </div>
     );

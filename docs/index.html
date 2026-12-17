@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SafeZone — Arkadaşlarınla güvenle konuş</title>
+  <meta name="description" content="SafeZone; sunucular, sesli ve yazılı kanallar, ekran paylaşımı ve bas-konuş ile arkadaş grupları ve topluluklar için güvenli bir sohbet uygulaması. Windows için ücretsiz indir.">
+  <meta name="theme-color" content="#07060d">
+  <meta property="og:title" content="SafeZone — Arkadaşlarınla güvenle konuş">
+  <meta property="og:description" content="Sesli ve yazılı sohbet, ekran paylaşımı ve bas-konuş. Windows için ücretsiz.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://thecesarr.github.io/SafeZone/">
+  <meta property="og:image" content="https://thecesarr.github.io/SafeZone/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/style.css">
+  <script>document.documentElement.classList.add('js')</script>
+</head>
+<body>
+  <!-- Animated background: aurora glows, a faint grid and a particle field -->
+  <div class="bg" aria-hidden="true">
+    <div class="bg-aurora">
+      <span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span>
+    </div>
+    <div class="bg-grid"></div>
+    <canvas id="stars"></canvas>
+  </div>
+
+  <!-- Line icons (stroke uses currentColor) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+      <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3.5" y="14" width="4" height="6.5" rx="1.6"/><rect x="16.5" y="14" width="4" height="6.5" rx="1.6"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="m15.5 10.5 5-3v9l-5-3"/></symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></symbol>
+      <symbol id="i-end" viewBox="0 0 24 24"><path d="M3.5 13.5c4.8-4 12.2-4 17 0l-2.1 2.6-3.4-1.4V12c-2-.6-4-.6-6 0v2.7l-3.4 1.4z"/></symbol>
+      <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.5 12a8 8 0 0 1-11.8 7l-4.2 1.2 1.2-4A8 8 0 1 1 20.5 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.3a6.5 6.5 0 0 1 3.5 5.7"/></symbol>
+      <symbol id="i-status" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21h4"/></symbol>
+      <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 0 0 0 17c1.4 0 2-1 1.6-2.1-.5-1.4.4-2.6 1.9-2.6h1.7a3.3 3.3 0 0 0 3.3-3.3C20.5 7.3 16.7 3.5 12 3.5z"/><path d="M7.5 12h.01M9.5 8h.01M14.5 8h.01"/></symbol>
+      <symbol id="i-update" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5"/><path d="M12 8.5v4l2.5 1.5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></symbol>
+      <symbol id="i-micoff" viewBox="0 0 24 24"><path d="M15 9.4V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.4 5.2M18.5 11a6.4 6.4 0 0 1-.6 2.7M12 17.5V21M4 4l16 16"/></symbol>
+      <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip" href="#icerik">İçeriğe geç</a>
+
+  <header class="nav" id="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#" aria-label="SafeZone ana sayfa">
+        <img src="assets/logo.svg" alt="" width="30" height="30">
+        <span>SafeZone</span>
+      </a>
+      <nav aria-label="Ana menü">
+        <ul class="nav-links">
+          <li><a href="#ozellikler">Özellikler</a></li>
+          <li><a href="#guvenlik">Güvenlik</a></li>
+          <li><a href="#indir">Kurulum</a></li>
+          <li><a href="#sss">SSS</a></li>
+        </ul>
+      </nav>
+      <a class="btn btn-sm btn-primary" href="#indir">İndir</a>
+    </div>
+  </header>
+
+  <main id="icerik">
+    <!-- ───────────── Hero ───────────── -->
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <p class="eyebrow reveal"><span class="dot"></span> Sesli ve yazılı sohbet · Windows</p>
+        <h1 class="reveal">Topluluğun için<br><span class="grad">güvenli bir alan.</span></h1>
+        <p class="lead reveal">Sunucunu kur, kanallarını aç, arkadaşlarını davet et. Kristal netliğinde ses, ekran paylaşımı ve bas-konuş; hepsi tek bir zarif uygulamada.</p>
+        <div class="cta reveal">
+          <a class="btn btn-lg btn-primary" data-download href="https://github.com/TheCesarr/SafeZone/releases/latest">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10 4.5v7H3zM11 4.4 21 3v8.5H11zM3 12.5h7v7L3 18.5zM11 12.5h10V21l-10-1.4z" fill="currentColor"/></svg>
+            Windows için indir
+          </a>
+          <a class="btn btn-lg btn-ghost" href="#ozellikler">Özellikleri keşfet</a>
+        </div>
+        <p class="meta reveal"><span data-version>Son sürüm</span> · Ücretsiz · Windows 10 ve 11</p>
+      </div>
+
+      <!-- App preview, built in HTML so it stays sharp at any size -->
+      <div class="wrap">
+        <div class="stage reveal" id="stage">
+          <div class="glow" aria-hidden="true"></div>
+          <div class="app" role="img" aria-label="SafeZone uygulamasının görünümü: sunucu listesi, kanallar, sohbet ve ses odası">
+            <div class="app-bar">
+              <span class="app-title"><img src="assets/logo.svg" alt="" width="14" height="14"> SafeZone</span>
+              <span class="win-btns"><i></i><i></i><i></i></span>
+            </div>
+            <div class="app-body">
+              <aside class="rail">
+                <span class="r-item r-home"></span>
+                <span class="r-sep"></span>
+                <span class="r-item is-active">GG</span>
+                <span class="r-item">KT</span>
+                <span class="r-item r-badge">YZ</span>
+                <span class="r-item r-add">+</span>
+              </aside>
+              <aside class="channels">
+                <div class="srv-name">Gece Grubu <span>⌄</span></div>
+                <div class="cat">METİN KANALLARI</div>
+                <div class="ch is-active"><b>#</b> genel-sohbet</div>
+                <div class="ch"><b>#</b> duyurular <span class="lock" title="Kilitli">🔒</span></div>
+                <div class="ch"><b>#</b> oyun-planı</div>
+                <div class="cat">SES KANALLARI</div>
+                <div class="ch"><b class="spk"><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></b> Lobi</div>
+                <div class="vc-users">
+                  <div class="vu speaking"><span class="av a1">E</span> Elif</div>
+                  <div class="vu"><span class="av a2">M</span> Mert <em class="muted"><svg class="i" aria-hidden="true"><use href="#i-micoff"/></svg></em></div>
+                  <div class="vu speaking s2"><span class="av a3">D</span> Deniz <em class="live">CANLI</em></div>
+                </div>
+                <div class="me">
+                  <span class="av a4">S</span>
+                  <span class="me-name">Sen<small>Çevrimiçi</small></span>
+                  <span class="me-ctl"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg><svg class="i" aria-hidden="true"><use href="#i-head"/></svg></span>
+                </div>
+              </aside>
+              <section class="chat">
+                <div class="chat-head"><b>#</b> genel-sohbet <span>Akşam planları burada</span></div>
+                <div class="msgs">
+                  <div class="msg"><span class="av a1">E</span><div><p class="who">Elif <time>21:04</time></p><p>Bu akşam 22:00'de Lobi'de buluşuyoruz 🎮</p><span class="react">🔥 4</span></div></div>
+                  <div class="msg"><span class="av a3">D</span><div><p class="who">Deniz <time>21:06</time></p><p>Ekranımı paylaşacağım, yeni haritayı göstereyim.</p></div></div>
+                  <div class="msg"><span class="av a2">M</span><div><p class="who">Mert <time>21:07</time></p><p><span class="mention">@Elif</span> ben de geliyorum, mikrofonu yeni aldım 😄</p></div></div>
+                  <div class="typing"><span></span><span></span><span></span> Elif yazıyor…</div>
+                </div>
+                <div class="composer"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>#genel-sohbet kanalına mesaj gönder</span><svg class="i" aria-hidden="true"><use href="#i-smile"/></svg></div>
+              </section>
+              <aside class="members">
+                <div class="cat">ÇEVRİMİÇİ — 4</div>
+                <div class="mem"><span class="av a1">E</span><span><b style="color:#c4b5fd">Elif</b><small>Yönetici</small></span></div>
+                <div class="mem"><span class="av a3">D</span><span><b style="color:#67e8f9">Deniz</b><small>Moderatör</small></span></div>
+                <div class="mem"><span class="av a2">M</span><span><b>Mert</b><small>Kahve molası</small></span></div>
+                <div class="mem"><span class="av a4">S</span><span><b>Sen</b><small>Çevrimiçi</small></span></div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- Floating glass cards -->
+          <div class="float f1" aria-hidden="true">
+            <div class="f-title"><span class="pulse"></span> Lobi · Ses odası</div>
+            <div class="f-avs"><span class="av a1 ring">E</span><span class="av a2">M</span><span class="av a3 ring r2">D</span></div>
+            <div class="f-ctl"><i><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></i><i><svg class="i" aria-hidden="true"><use href="#i-head"/></svg></i><i><svg class="i" aria-hidden="true"><use href="#i-cam"/></svg></i><i><svg class="i" aria-hidden="true"><use href="#i-screen"/></svg></i><i class="end"><svg class="i" aria-hidden="true"><use href="#i-end"/></svg></i></div>
+          </div>
+          <div class="float f2" aria-hidden="true">
+            <span class="key">V</span>
+            <div><b>Bas-konuş</b><small>Oyunun içindeyken bile</small></div>
+          </div>
+          <div class="float f3" aria-hidden="true">
+            <span class="av a1">E</span>
+            <div><b>Elif seni andı</b><small>#genel-sohbet · şimdi</small></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── Highlights strip ───────────── -->
+    <section class="strip" aria-label="Öne çıkanlar">
+      <div class="wrap strip-inner">
+        <div class="reveal"><b>Ses ve görüntü</b><span>Sesli oda, kamera, ekran paylaşımı</span></div>
+        <div class="reveal"><b>Kanallar ve klasörler</b><span>Metin, ses, kategori ve sunucu klasörleri</span></div>
+        <div class="reveal"><b>Roller ve yetkiler</b><span>16 ayrı yetki, kilitli kanallar</span></div>
+        <div class="reveal"><b>Otomatik güncelleme</b><span>Yeni sürüm kendiliğinden gelir</span></div>
+      </div>
+    </section>
+
+    <!-- ───────────── Features ───────────── -->
+    <section class="features" id="ozellikler">
+      <div class="wrap">
+        <header class="sec-head reveal">
+          <p class="kicker">Özellikler</p>
+          <h2>Bir araya gelmenin<br><span class="grad">en şık yolu.</span></h2>
+          <p>İster beş kişilik bir arkadaş grubu ol ister büyük bir topluluk; SafeZone ihtiyacın olan her şeyi sade ve hızlı bir arayüzde sunar.</p>
+        </header>
+
+        <article class="feat reveal">
+          <div class="feat-text">
+            <p class="kicker">Sunucular ve kanallar</p>
+            <h3>Kendi dünyanı kur.</h3>
+            <p>Sunucunu dakikalar içinde oluştur, metin ve ses kanallarını kategorilere ayır. Davet koduyla arkadaşlarını çağır, sunucularını klasörlerde topla, her kanalın bildirimini ayrı ayarla.</p>
+            <ul class="ticks">
+              <li>Davet kodu ile tek adımda katılım</li>
+              <li>Kategoriler, klasörler ve okunmamış işaretleri</li>
+              <li>Kanal ve sunucu bazında sessize alma</li>
+            </ul>
+          </div>
+          <div class="feat-visual card">
+            <div class="mini-channels">
+              <div class="cat">⌄ GENEL</div>
+              <div class="ch is-active"><b>#</b> sohbet <span class="unread">3</span></div>
+              <div class="ch"><b>#</b> duyurular <span class="lock">🔒</span></div>
+              <div class="ch"><b>#</b> medya</div>
+              <div class="cat">⌄ OYUN</div>
+              <div class="ch"><b>#</b> takım-arama</div>
+              <div class="ch"><b class="spk"><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></b> Rekabet Odası <span class="cnt">5</span></div>
+              <div class="ch"><b class="spk"><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></b> Sohbet Köşesi <span class="cnt">2</span></div>
+            </div>
+            <div class="invite">
+              <small>DAVET KODU</small>
+              <b>7F8F04</b>
+              <span class="copy">Kopyala</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="feat feat-rev reveal">
+          <div class="feat-text">
+            <p class="kicker">Ses, kamera ve ekran</p>
+            <h3>Yanındaymış gibi.</h3>
+            <p>Gürültü engelleme ve eko iptali ile net ses. Kameranı aç, ekranını ya da tek bir pencereni paylaş. Kimin konuştuğunu ışıldayan halkalardan anında gör.</p>
+            <ul class="ticks">
+              <li>Gürültü engelleme, eko iptali, otomatik ses dengeleme</li>
+              <li>Kamera ve ekran/pencere paylaşımı</li>
+              <li>Kişi başına ses seviyesi ve sessize alma</li>
+            </ul>
+          </div>
+          <div class="feat-visual card">
+            <div class="tiles">
+              <div class="tile speaking"><span class="av big a1">E</span><small>Elif</small></div>
+              <div class="tile screen"><div class="scr"><span></span><span></span><span></span></div><small>Deniz · ekran</small></div>
+              <div class="tile"><span class="av big a2">M</span><small>Mert <svg class="i" aria-hidden="true"><use href="#i-micoff"/></svg></small></div>
+              <div class="tile speaking s2"><span class="av big a4">S</span><small>Sen</small></div>
+            </div>
+            <div class="ctl-bar"><i><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></i><i><svg class="i" aria-hidden="true"><use href="#i-head"/></svg></i><i class="on"><svg class="i" aria-hidden="true"><use href="#i-cam"/></svg></i><i class="on"><svg class="i" aria-hidden="true"><use href="#i-screen"/></svg></i><i class="end"><svg class="i" aria-hidden="true"><use href="#i-end"/></svg></i></div>
+          </div>
+        </article>
+
+        <article class="feat reveal">
+          <div class="feat-text">
+            <p class="kicker">Roller ve yetkiler</p>
+            <h3>Kontrol tamamen sende.</h3>
+            <p>Renkli roller oluştur, her birine tam olarak istediğin yetkileri ver. Kanalları kilitleyerek sadece seçtiğin rollere aç. Kim neyi değiştirdi, denetim kaydında gör.</p>
+            <ul class="ticks">
+              <li>16 ayrı yetki: kanal yönetiminden ses moderasyonuna</li>
+              <li>Rollere özel kilitli kanallar</li>
+              <li>Atma, yasaklama ve denetim kaydı</li>
+            </ul>
+          </div>
+          <div class="feat-visual card">
+            <div class="roles">
+              <div class="role-list">
+                <span class="role is-active"><i style="background:#a78bfa"></i>Yönetici</span>
+                <span class="role"><i style="background:#22d3ee"></i>Moderatör</span>
+                <span class="role"><i style="background:#f472b6"></i>VIP</span>
+                <span class="role"><i style="background:#94a3b8"></i>Üye</span>
+              </div>
+              <div class="perm-list">
+                <div class="perm"><span>Kanalları yönet</span><b class="sw on"></b></div>
+                <div class="perm"><span>Üyeleri at</span><b class="sw on"></b></div>
+                <div class="perm"><span>Mesajları yönet</span><b class="sw on"></b></div>
+                <div class="perm"><span>Herkesi an</span><b class="sw"></b></div>
+                <div class="perm"><span>Üyeleri sustur</span><b class="sw on"></b></div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Bento grid -->
+        <div class="bento">
+          <div class="card b-wide reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-keys"/></svg></span>
+            <h4>Bas-konuş ve kısayollar</h4>
+            <p>Bir tuşa basılı tuttuğunda konuş; oyun ya da başka bir pencere öndeyken bile çalışır. Mikrofon ve sesi kendi tuşlarınla aç kapat.</p>
+            <div class="keys"><span class="key">V</span><span class="key">M</span><span class="key">Ctrl</span></div>
+          </div>
+          <div class="card reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg></span>
+            <h4>Zengin mesajlaşma</h4>
+            <p>Yanıtla, düzenle, sabitle, tepki ver, ara. Dosya ve görsel paylaş.</p>
+          </div>
+          <div class="card reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg></span>
+            <h4>Arkadaşlar ve özel mesaj</h4>
+            <p>Arkadaş ekle, kim çevrimiçi gör, birebir sohbet et.</p>
+          </div>
+          <div class="card reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-status"/></svg></span>
+            <h4>Durumunu sen seç</h4>
+            <p>Çevrimiçi, boşta, rahatsız etmeyin ya da görünmez. Üstüne kendi durum mesajın.</p>
+          </div>
+          <div class="card reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg></span>
+            <h4>Akıllı bildirimler</h4>
+            <p>Sadece bahsedildiğinde haber al, sunucuyu bir saatliğine sustur.</p>
+          </div>
+          <div class="card b-wide reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-palette"/></svg></span>
+            <h4>Sana göre görünüm</h4>
+            <p>Karanlık ve aydınlık mod, birbirinden şık renk paletleri, avatarın ve profil rengin.</p>
+            <div class="swatches"><i style="background:#7b61ff"></i><i style="background:#4f6bed"></i><i style="background:#0ea5e9"></i><i style="background:#10b981"></i><i style="background:#f59e0b"></i><i style="background:#ec4899"></i></div>
+          </div>
+          <div class="card reveal">
+            <span class="b-ico"><svg class="i" aria-hidden="true"><use href="#i-update"/></svg></span>
+            <h4>Hep güncel</h4>
+            <p>Yeni sürüm çıktığında uygulama kendini arka planda günceller.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── Security ───────────── -->
+    <section class="security" id="guvenlik">
+      <div class="wrap sec-grid">
+        <div class="reveal">
+          <p class="kicker">Güvenlik</p>
+          <h2>Adı boşuna<br><span class="grad">SafeZone değil.</span></h2>
+          <p class="lead-sm">Güvenlik sonradan eklenen bir özellik değil, uygulamanın temeli. Hesabın, verilerin ve sunucuların üzerinde kontrol her zaman sende.</p>
+        </div>
+        <ul class="sec-list">
+          <li class="card reveal"><b>Şifren asla açıkta değil</b><span>Şifreler tek yönlü ve tuzlanmış olarak (bcrypt) saklanır; kimse göremez.</span></li>
+          <li class="card reveal"><b>Oturumların senin kontrolünde</b><span>Hesabının açık olduğu cihazları gör, tek tıkla hepsinden çıkış yap.</span></li>
+          <li class="card reveal"><b>Yetkiler sunucuda denetlenir</b><span>Kimse sahip olmadığı bir yetkiyi kendine veremez; her işlem sunucuda kontrol edilir.</span></li>
+          <li class="card reveal"><b>Şifreli sesli görüşme</b><span>Ses ve görüntü, WebRTC'nin şifreli bağlantısı (DTLS-SRTP) üzerinden aktarılır.</span></li>
+          <li class="card reveal"><b>Verin senin</b><span>İstediğin an hesabını ve kişisel verilerini kalıcı olarak silebilirsin.</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ───────────── Download ───────────── -->
+    <section class="download" id="indir">
+      <div class="wrap">
+        <div class="dl card reveal">
+          <div class="dl-main">
+            <img src="assets/logo.svg" alt="" width="64" height="64" class="dl-logo">
+            <h2>SafeZone'u indir</h2>
+            <p>Windows 10 ve 11 için ücretsiz. Kurulumdan sonra güncellemeler kendiliğinden gelir.</p>
+            <a class="btn btn-lg btn-primary" data-download href="https://github.com/TheCesarr/SafeZone/releases/latest">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10 4.5v7H3zM11 4.4 21 3v8.5H11zM3 12.5h7v7L3 18.5zM11 12.5h10V21l-10-1.4z" fill="currentColor"/></svg>
+              Windows için indir
+            </a>
+            <p class="dl-meta"><span data-version>Son sürüm</span><span data-size></span><span data-date></span></p>
+            <a class="dl-all" href="https://github.com/TheCesarr/SafeZone/releases" rel="noopener">Tüm sürümler ve sürüm notları →</a>
+          </div>
+          <ol class="steps">
+            <li><b>İndir</b><span><code>SafeZone-Setup.exe</code> dosyasını bilgisayarına kaydet.</span></li>
+            <li><b>Kur</b><span>Dosyayı çalıştır. Windows "Bilgisayarınız korundu" derse <em>Ek bilgi</em> → <em>Yine de çalıştır</em>'a tıkla.</span></li>
+            <li><b>Katıl</b><span>Hesabını oluştur, arkadaşından aldığın davet koduyla sunucuya katıl.</span></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── FAQ ───────────── -->
+    <section class="faq" id="sss">
+      <div class="wrap faq-wrap">
+        <header class="sec-head reveal">
+          <p class="kicker">SSS</p>
+          <h2>Merak ettiklerin</h2>
+        </header>
+        <div class="faq-list">
+          <details class="reveal"><summary>SafeZone ücretli mi?</summary><p>Hayır. SafeZone'u indirmek ve kullanmak tamamen ücretsiz.</p></details>
+          <details class="reveal"><summary>Windows neden "Bilgisayarınız korundu" uyarısı veriyor?</summary><p>Kurulum dosyası henüz bir kod imzalama sertifikasıyla imzalanmadığı için Windows SmartScreen bu uyarıyı gösterir. Dosyayı bu sayfadan ya da GitHub sürümler sayfasından indirdiysen <em>Ek bilgi</em> → <em>Yine de çalıştır</em> ile kurabilirsin.</p></details>
+          <details class="reveal"><summary>Güncellemeleri nasıl alırım?</summary><p>Hiçbir şey yapmana gerek yok. Uygulama her açılışta yeni sürümü kontrol eder, indirir ve hazır olduğunda seni haberdar eder.</p></details>
+          <details class="reveal"><summary>Mac, Linux veya telefon sürümü var mı?</summary><p>Şimdilik SafeZone yalnızca Windows için. Diğer platformlar ileride gelebilir.</p></details>
+          <details class="reveal"><summary>Bas-konuş oyun açıkken çalışır mı?</summary><p>Evet. Bas-konuş tuşu sistem genelinde dinlenir; oyun ya da başka bir pencere öndeyken de basılı tuttuğunda konuşabilirsin.</p></details>
+          <details class="reveal"><summary>Hesabımı silebilir miyim?</summary><p>Evet. Ayarlar → Hesap ve Güvenlik bölümünden şifreni girerek hesabını ve kişisel verilerini kalıcı olarak silebilirsin.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── Final CTA ───────────── -->
+    <section class="final">
+      <div class="wrap final-inner reveal">
+        <h2>Arkadaşların seni<br><span class="grad">bekliyor.</span></h2>
+        <a class="btn btn-lg btn-primary" data-download href="https://github.com/TheCesarr/SafeZone/releases/latest">Hemen indir</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <a class="brand" href="#"><img src="assets/logo.svg" alt="" width="24" height="24"><span>SafeZone</span></a>
+      <nav aria-label="Alt menü" class="foot-links">
+        <a href="#ozellikler">Özellikler</a>
+        <a href="#guvenlik">Güvenlik</a>
+        <a href="#indir">Kurulum</a>
+        <a href="gizlilik/">Gizlilik</a>
+        <a href="kosullar/">Koşullar</a>
+        <a href="https://github.com/TheCesarr/SafeZone" rel="noopener">GitHub</a>
+      </nav>
+      <small>© <span id="year">2026</span> SafeZone</small>
+    </div>
+  </footer>
+
+  <script src="assets/site.js" defer></script>
+</body>
+</html>

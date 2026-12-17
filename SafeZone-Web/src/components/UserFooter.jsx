@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { getUrl } from '../utils/api';
+import { useAuthContext } from '../contexts/AuthContext';
 import { AudioWaveform, Check, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Signal, SignalHigh, SignalLow, SignalMedium } from 'lucide-react';
 
 const ICON = { size: 20, 'aria-hidden': true };
@@ -23,8 +24,21 @@ const UserFooter = ({
     colors,
     onOpenVoiceChannel = null // opens the connected voice channel (same server only)
 }) => {
+    const { updateUser } = useAuthContext();
     const [showStatusMenu, setShowStatusMenu] = useState(false);
     const [customStatusInput, setCustomStatusInput] = useState(authState?.user?.custom_status || '');
+
+    // Save the picked status / custom text. The lobby socket tells everyone else;
+    // updateUser keeps our own footer (dot + checked item) in step.
+    const saveStatus = async (status, custom) => {
+        const res = await fetch(getUrl('/user/status'), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: authState.token, preferred_status: status, custom_status: custom || null })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.status !== 'success') throw new Error(data.message || `HTTP ${res.status}`);
+    };
 
     if (!authState || !authState.user) return <div style={{ padding: '10px', backgroundColor: colors?.sidebar || '#2f3136', borderTop: `1px solid ${colors?.border || 'rgba(0,0,0,0.1)'}`, color: colors?.textMuted || '#aaa', fontSize: '12px' }}>Yükleniyor...</div>;
 
@@ -33,40 +47,35 @@ const UserFooter = ({
     const STATUS_COLORS = { online: colors.success, idle: colors.warning, dnd: colors.error, invisible: '#80848e' };
     const getStatusColor = (status) => STATUS_COLORS[status] || colors.success;
 
-    const handleStatusClick = async (status) => {
-        // Optimistic UI update via WS
-        if (onStatusChange) onStatusChange(status);
-        setShowStatusMenu(false);
+    // Opening the menu starts from the saved custom text (it may have loaded after mount)
+    const toggleStatusMenu = () => {
+        if (!showStatusMenu) setCustomStatusInput(authState.user.custom_status || '');
+        setShowStatusMenu(!showStatusMenu);
+    };
 
-        // Persist to DB
+    const handleStatusClick = async (status) => {
+        setShowStatusMenu(false);
+        const previous = currentStatus;
+        updateUser({ status });                 // our own dot changes at once
+        if (onStatusChange) onStatusChange(status); // live update for everyone else
         try {
-            await fetch(getUrl('/user/status'), {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    token: authState.token,
-                    preferred_status: status,
-                    custom_status: customStatusInput || null
-                })
-            });
-        } catch (e) { console.error("Status update error", e); }
+            // keep the saved custom text as it is (not whatever is typed but unsaved)
+            await saveStatus(status, authState.user.custom_status);
+        } catch (e) {
+            console.error('Status update error', e);
+            updateUser({ status: previous });
+            if (onStatusChange) onStatusChange(previous);
+        }
     };
 
     const handleCustomStatusSave = async () => {
         setShowStatusMenu(false);
+        const custom = customStatusInput.trim().slice(0, 128);
         try {
-            await fetch(getUrl('/user/status'), {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    token: authState.token,
-                    preferred_status: authState.user.preferred_status || 'online',
-                    custom_status: customStatusInput || null
-                })
-            });
-            // Force a websocket reconnect-like status broadcast by setting status again
-            if (onStatusChange) onStatusChange(authState.user.preferred_status || 'online');
-        } catch (e) { console.error("Custom status update error", e); }
+            await saveStatus(currentStatus, custom);
+            updateUser({ custom_status: custom });
+            setCustomStatusInput(custom);
+        } catch (e) { console.error('Custom status update error', e); }
     };
 
     const bgColor = colors.panel;
@@ -210,13 +219,13 @@ const UserFooter = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', height: '52px' }}>
                 {/* Avatar + name: opens the status menu */}
                 <div
-                    onClick={() => setShowStatusMenu(!showStatusMenu)}
+                    onClick={toggleStatusMenu}
                     role="button"
                     tabIndex={0}
                     aria-haspopup="menu"
                     aria-expanded={showStatusMenu}
                     aria-label="Durumunu değiştir"
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setShowStatusMenu(v => !v); } }}
+                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleStatusMenu(); } }}
                     style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0, padding: '4px 4px 4px 2px', marginLeft: '-2px', borderRadius: '4px', cursor: 'pointer' }}
                     onMouseEnter={e => e.currentTarget.style.background = colors.cardHover}
                     onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
@@ -258,12 +267,12 @@ const UserFooter = ({
                             if (canSpeak) onToggleMute();
                         }}
                         className="interactive-icon"
-                        title={!canSpeak ? 'Konuşma Yetkiniz Yok' : (isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')}
-                        aria-label={isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
-                        aria-pressed={isMuted}
-                        style={{ ...iconBtn(false, isMuted || !canSpeak), cursor: canSpeak ? 'pointer' : 'not-allowed' }}
+                        title={!canSpeak ? 'Konuşma Yetkiniz Yok' : ((isMuted || isDeafened) ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')}
+                        aria-label={(isMuted || isDeafened) ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'}
+                        aria-pressed={isMuted || isDeafened}
+                        style={{ ...iconBtn(false, isMuted || isDeafened || !canSpeak), cursor: canSpeak ? 'pointer' : 'not-allowed' }}
                     >
-                        {(isMuted || !canSpeak) ? <MicOff {...ICON} /> : <Mic {...ICON} />}
+                        {(isMuted || isDeafened || !canSpeak) ? <MicOff {...ICON} /> : <Mic {...ICON} />}
                     </button>
 
                     {/* Headphones */}

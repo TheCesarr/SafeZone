@@ -11,6 +11,15 @@ router = APIRouter(tags=["friends"])
 
 # --- Friends ---
 
+async def _notify_friends_changed(user_id: int):
+    """Tell one user (all their devices) to reload friends and pending requests."""
+    conn = get_db_connection()
+    row = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+    conn.close()
+    if row:
+        await lobby.send(row['username'], json.dumps({"type": "friends_changed"}))
+
+
 @router.post("/friends/add")
 async def add_friend(data: dict):
     try:
@@ -175,13 +184,8 @@ async def respond_friend_request(data: dict):
             
         conn.commit()
         conn.close()
-        if action == 'accept':
-            # Let the sender's friend list update without a refresh
-            c2 = get_db_connection()
-            row = c2.execute("SELECT username FROM users WHERE id = ?", (sender['id'],)).fetchone()
-            c2.close()
-            if row:
-                await lobby.send(row['username'], json.dumps({"type": "friends_changed"}))
+        # Accepted or declined: the sender's lists (friends / pending) update without a refresh
+        await _notify_friends_changed(sender['id'])
         return {"status": "success", "message": msg}
     except Exception as e:
         return safe_error(e)
@@ -225,6 +229,7 @@ async def remove_friend(data: dict):
         conn.commit()
         conn.close()
         
+        await _notify_friends_changed(friend['id'])
         return {"status": "success", "message": "Arkadaş kaldırıldı."}
         
     except Exception as e:
@@ -306,6 +311,8 @@ async def cancel_friend_request(data: dict):
             c.execute("DELETE FROM friend_requests WHERE sender_id = ? AND receiver_id = ?", (me['id'], other['id']))
             conn.commit()
         conn.close()
+        if other:
+            await _notify_friends_changed(other['id'])  # their "Bekleyen" list drops it
         return {"status": "success", "message": "İstek geri çekildi."}
     except Exception as e:
         return safe_error(e)

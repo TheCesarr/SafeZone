@@ -22,6 +22,8 @@ module.exports = {
         target: "nsis",
         icon: "public/icon.ico"
     },
+    // safezone://davet/KOD links from the website open the app (client build only)
+    protocols: buildConfig.type === 'admin' ? [] : [{ name: "SafeZone", schemes: ["safezone"] }],
     publish: {
         provider: "github",
         owner: "TheCesarr",

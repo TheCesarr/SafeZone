@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { getUrl } from '../utils/api';
 import { getUserVolume } from '../utils/userVolumes';
-import toast from '../utils/toast';
+import { copyInvite } from '../utils/copyInvite';
 import {
     HeadphoneOff, Headphones, Maximize, Mic, MicOff, Minimize, MonitorOff, MonitorUp,
     PhoneOff, UserPlus, Video, VideoOff, Volume2, X,
@@ -296,14 +296,10 @@ const VoiceRoom = ({
                             {inviteCode && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        Promise.resolve(navigator.clipboard?.writeText(inviteCode))
-                                            .then(() => toast.success('Davet kodu kopyalandı.'))
-                                            .catch(() => toast.error('Kopyalanamadı.'));
-                                    }}
-                                    title="Davet kodunu kopyala"
+                                    onClick={() => copyInvite(inviteCode)}
+                                    title="Davet linkini kopyala"
                                 >
-                                    <UserPlus size={16} aria-hidden="true" /> Davet kodunu kopyala: <strong>{inviteCode}</strong>
+                                    <UserPlus size={16} aria-hidden="true" /> Davet linkini kopyala: <strong>{inviteCode}</strong>
                                 </button>
                             )}
                         </div>
@@ -313,8 +309,9 @@ const VoiceRoom = ({
 
             {/* Control bar */}
             <div className="sz-vc-bar" role="toolbar" aria-label="Ses kontrolleri">
-                <ControlButton label={!canSpeak ? 'Konuşma iznin yok' : (isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')} off={isMuted} disabled={!canSpeak} onClick={onToggleMute}>
-                    {isMuted ? <MicOff size={22} aria-hidden="true" /> : <Mic size={22} aria-hidden="true" />}
+                {/* Deafened also silences the mic, so it shows as off (clicking it turns both back on) */}
+                <ControlButton label={!canSpeak ? 'Konuşma iznin yok' : ((isMuted || isDeafened) ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')} off={isMuted || isDeafened} disabled={!canSpeak} onClick={onToggleMute}>
+                    {(isMuted || isDeafened) ? <MicOff size={22} aria-hidden="true" /> : <Mic size={22} aria-hidden="true" />}
                 </ControlButton>
                 <ControlButton label={isDeafened ? 'Sesi Aç' : 'Sesi Kapat'} off={isDeafened} onClick={onToggleDeafen}>
                     {isDeafened ? <HeadphoneOff size={22} aria-hidden="true" /> : <Headphones size={22} aria-hidden="true" />}
