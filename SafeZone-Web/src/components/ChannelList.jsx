@@ -5,6 +5,7 @@ import HomeSidebar from './HomeSidebar';
 import UserFooter from './UserFooter';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
 import toast from '../utils/toast';
+import { copyInvite } from '../utils/copyInvite';
 import { useUIContext } from '../contexts/UIContext';
 import { useNotificationContext } from '../contexts/NotificationContext';
 
@@ -197,14 +198,11 @@ const ChannelList = ({
                                                 <button
                                                     type="button"
                                                     className="sz-channel-action"
-                                                    title="Davet Oluştur"
-                                                    aria-label="Davet kodunu kopyala"
+                                                    title="Davet linkini kopyala"
+                                                    aria-label="Davet linkini kopyala"
                                                     onClick={(e) => {
                                                         e.stopPropagation();
-                                                        if (!selectedServer.invite_code) return;
-                                                        navigator.clipboard.writeText(selectedServer.invite_code)
-                                                            .then(() => toast.success(`Davet kodu kopyalandı: ${selectedServer.invite_code}`))
-                                                            .catch(() => toast.info(`Davet kodu: ${selectedServer.invite_code}`));
+                                                        copyInvite(selectedServer.invite_code);
                                                     }}
                                                 ><UserPlus size={16} aria-hidden="true" /></button>
                                                 {canManageChannels && onEditChannel && (

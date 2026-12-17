@@ -52,4 +52,17 @@ contextBridge.exposeInMainWorld('SAFEZONE_API', {
     onUpdateProgress: (cb) => onBuffered('update-progress', cb),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+
+    // Tray / start with Windows: { closeToTray, openAtLogin, startMinimized, canAutoStart }
+    getDesktopSettings: () => ipcRenderer.invoke('desktop-settings-get'),
+    setDesktopSettings: (patch) => ipcRenderer.invoke('desktop-settings-set', patch),
+
+    // safezone://davet/KOD links. cb gets { type: 'invite', code }; a link that arrived
+    // before the page was ready is delivered first. Returns an unsubscribe function.
+    onDeepLink: (cb) => {
+        const handler = (_e, link) => { ipcRenderer.send('deep-link-done'); cb(link); };
+        ipcRenderer.on('deep-link', handler);
+        ipcRenderer.invoke('deep-link-take').then(link => { if (link) cb(link); }).catch(() => {});
+        return () => ipcRenderer.removeListener('deep-link', handler);
+    },
 });

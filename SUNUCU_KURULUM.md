@@ -200,6 +200,46 @@ Betik önce yedek alır, sonra kodu çeker ve servisi yeniden başlatır. Servis
 
 **Sıra önemli:** Önce sunucuyu güncelle, sonra yeni istemci sürümünü yayınla.
 
+**Yeni istemci sürümü yayınlamak:** `SafeZone-Web/package.json` içindeki `version` değerini artır (ör. 1.9.30), commit'le ve etiketi gönder:
+
+```powershell
+git tag v1.9.30
+```
+
+```powershell
+git push origin v1.9.30
+```
+
+GitHub Actions ("Sürüm yayınla") iki kurulum dosyasını derleyip GitHub Releases'a yükler. Sitedeki indirme butonu ve uygulamaların otomatik güncellemesi oradan alır. Etiket ile `package.json` sürümü farklıysa derleme başlamadan durur.
+
+### E-postayla şifre sıfırlama (isteğe bağlı)
+
+Ayarlanmazsa kullanıcılar şifrelerini yalnızca 4 haneli kurtarma PIN'iyle sıfırlayabilir. E-posta açılınca giriş ekranındaki "Şifremi Unuttum" bölümünde **E-posta ile** seçeneği kendiliğinden belirir.
+
+Bir e-posta gönderim hizmeti gerekir. Ücretsiz seçeneklerden birinde hesap aç: Brevo (günde 300 e-posta), Resend veya alan adının kendi e-posta hizmeti. Hizmetin verdiği SMTP bilgilerini sunucudaki `.env` dosyasına ekle:
+
+```bash
+sudo nano /opt/safezone/SafeZone-Server/.env
+```
+
+```ini
+SMTP_HOST=smtp.saglayici.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USER=kullanici-adi
+SMTP_PASSWORD=uygulama-sifresi
+SMTP_FROM=SafeZone <no-reply@alanadin.com>
+```
+
+```bash
+sudo systemctl restart safezone
+```
+
+- 465 numaralı port kullanan sağlayıcılarda `SMTP_SECURITY=ssl` yaz.
+- Gönderen adresin alan adı için sağlayıcının gösterdiği **SPF** ve **DKIM** kayıtlarını DNS'e ekle. Eklemezsen e-postalar gereksiz klasörüne düşer.
+- Gmail'in kendi SMTP'si de çalışır (2 adımlı doğrulama açıkken "uygulama şifresi" ile), ancak günlük sınırı düşüktür.
+- Kod 15 dakika geçerlidir, 5 deneme hakkı vardır ve tek kullanımlıktır. Hesapta iki adımlı doğrulama açıksa o kod da istenir.
+
 ---
 
 ## 8. Koruma kontrol listesi

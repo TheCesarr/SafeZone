@@ -1,4 +1,4 @@
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell, protocol, net, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -134,6 +134,101 @@ ipcMain.on('notify', (event, { title, body, target }) => {
     n.show();
 });
 
+// ── Desktop settings (tray, start with Windows) ───────────────────────────────
+// Kept in userData so they survive updates. closeToTray: the ✕ button hides the window
+// to the tray instead of quitting, so a voice call keeps going.
+const DESKTOP_SETTINGS_FILE = path.join(app.getPath('userData'), 'desktop-settings.json');
+const DESKTOP_DEFAULTS = { closeToTray: true, openAtLogin: false, startMinimized: true };
+let desktopSettings = { ...DESKTOP_DEFAULTS };
+try {
+    desktopSettings = { ...DESKTOP_DEFAULTS, ...JSON.parse(fs.readFileSync(DESKTOP_SETTINGS_FILE, 'utf-8')) };
+} catch { /* first run */ }
+
+// Start-with-Windows only makes sense for the installed app (in dev it would register electron.exe)
+const canAutoStart = app.isPackaged && process.platform === 'win32';
+function applyLoginItem() {
+    if (!canAutoStart) return;
+    app.setLoginItemSettings({
+        openAtLogin: !!desktopSettings.openAtLogin,
+        args: desktopSettings.startMinimized ? ['--hidden'] : [],
+    });
+}
+ipcMain.handle('desktop-settings-get', () => ({ ...desktopSettings, canAutoStart }));
+ipcMain.handle('desktop-settings-set', (event, patch) => {
+    const next = { ...desktopSettings };
+    for (const key of Object.keys(DESKTOP_DEFAULTS)) {
+        if (patch && typeof patch[key] === 'boolean') next[key] = patch[key];
+    }
+    desktopSettings = next;
+    try { fs.writeFileSync(DESKTOP_SETTINGS_FILE, JSON.stringify(desktopSettings, null, 2)); } catch (e) { console.warn('[Electron] Could not save desktop settings:', e.message); }
+    applyLoginItem();
+    return { ...desktopSettings, canAutoStart };
+});
+
+// ── Deep links: safezone://davet/KOD ──────────────────────────────────────────
+// The website's invite page opens these. The app only pre-fills the join dialog; the
+// user still clicks "Katıl", so a link on some page can't make anyone join a server.
+// Only the regular client registers the scheme (the Admin build would fight over it).
+const { DEEP_LINK_SCHEME, parseDeepLink, deepLinkFromArgs } = require('./deeplink.cjs');
+let pendingDeepLink = null;
+
+function deliverDeepLink(link) {
+    if (!link) return;
+    pendingDeepLink = link;
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win && !win.isDestroyed()) {
+        showWindow(win);
+        win.webContents.send('deep-link', link);
+    }
+}
+// The page asks once it is ready (the link may have arrived before it loaded)
+ipcMain.handle('deep-link-take', () => { const l = pendingDeepLink; pendingDeepLink = null; return l; });
+ipcMain.on('deep-link-done', () => { pendingDeepLink = null; });
+
+if (buildConfig.type !== 'admin') {
+    if (process.defaultApp) {
+        // Dev: `electron .` needs the script path so Windows can relaunch it
+        if (process.argv.length >= 2) app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+        app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+    }
+}
+app.on('open-url', (event, url) => { event.preventDefault(); deliverDeepLink(parseDeepLink(url)); }); // macOS
+pendingDeepLink = deepLinkFromArgs(process.argv);
+
+// ── Tray ──────────────────────────────────────────────────────────────────────
+let tray = null;
+let isQuitting = false;
+let trayHintShown = false;
+
+function showWindow(win) {
+    win = win || BrowserWindow.getAllWindows()[0];
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+}
+
+function trayIconPath() {
+    return app.isPackaged ? path.join(__dirname, '../dist/icon.png') : path.join(__dirname, '../public/icon.png');
+}
+
+function createTray() {
+    if (tray) return;
+    const image = nativeImage.createFromPath(trayIconPath());
+    tray = new Tray(image.isEmpty() ? image : image.resize({ width: 16, height: 16, quality: 'best' }));
+    tray.setToolTip(buildConfig.type === 'admin' ? 'SafeZone Admin' : 'SafeZone');
+    tray.setContextMenu(Menu.buildFromTemplate([
+        { label: "SafeZone'u Aç", click: () => showWindow() },
+        { type: 'separator' },
+        { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => showWindow());
+    tray.on('double-click', () => showWindow());
+}
+
+app.on('before-quit', () => { isQuitting = true; });
+
 // Screen Sources for picker UI
 ipcMain.handle('get-sources', async () => {
     try {
@@ -223,6 +318,7 @@ async function createWindow() {
             webSecurity: true         // same-origin policy and CORS stay on
         },
         title: `SafeZone ${buildConfig.type === 'admin' ? 'Admin' : 'Client'}`,
+        icon: trayIconPath(),
         backgroundColor: '#121212',
         show: false,
         autoHideMenuBar: true
@@ -240,8 +336,10 @@ async function createWindow() {
         win.loadURL(devUrl);
     }
 
+    // Started with Windows (--hidden): stay in the tray until the user opens it
+    const startHidden = process.argv.includes('--hidden') && desktopSettings.startMinimized;
     win.once('ready-to-show', () => {
-        win.show();
+        if (!startHidden) win.show();
         if (isPackaged) {
             autoUpdater.checkForUpdatesAndNotify();
         }
@@ -255,6 +353,17 @@ async function createWindow() {
     });
 
     win.setMenuBarVisibility(false);
+
+    // ✕ hides to the tray (voice keeps running); "Çıkış" in the tray menu really quits
+    win.on('close', (event) => {
+        if (isQuitting || !desktopSettings.closeToTray || !tray) return;
+        event.preventDefault();
+        win.hide();
+        if (!trayHintShown && Notification.isSupported()) {
+            trayHintShown = true;
+            new Notification({ title: 'SafeZone arka planda çalışıyor', body: 'Tamamen kapatmak için sistem tepsisindeki simgeye sağ tıklayıp Çıkış de.', silent: true }).show();
+        }
+    });
 
     // Links and window.open never open a new Electron window or replace the app:
     // http(s) goes to the system browser, anything else is dropped.
@@ -291,17 +400,17 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
     app.quit();
 } else {
-    app.on('second-instance', (event, commandLine, workingDirectory) => {
-        // Someone tried to run a second instance, focus our window instead.
-        const mainWindow = BrowserWindow.getAllWindows()[0];
-        if (mainWindow) {
-            if (mainWindow.isMinimized()) mainWindow.restore();
-            mainWindow.focus();
-        }
+    app.on('second-instance', (event, commandLine) => {
+        // A second launch (desktop shortcut, or a safezone:// link on Windows) shows our window
+        const link = deepLinkFromArgs(commandLine);
+        if (link) deliverDeepLink(link);
+        else showWindow();
     });
 
     app.whenReady().then(() => {
         registerAppProtocol();
+        createTray();
+        applyLoginItem();
         return createWindow();
     });
 }

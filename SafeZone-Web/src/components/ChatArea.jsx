@@ -6,7 +6,7 @@ import React, { useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { getUrl } from '../utils/api';
 import ReactMarkdown from 'react-markdown';
-import { CirclePlus, Ellipsis, FileText, Hash, History, LoaderCircle, Paperclip, Pencil, Pin, Reply, Search, Smile, SmilePlus, Users, X } from 'lucide-react';
+import { CirclePlus, Ellipsis, FileText, Hash, History, LoaderCircle, Paperclip, Pencil, Pin, Reply, Search, Smile, SmilePlus, Timer, Users, X } from 'lucide-react';
 import { parseTs, dayKey, formatDay, formatTime, formatStamp, formatFull } from '../utils/time';
 import remarkGfm from 'remark-gfm';
 import EmojiPicker from './EmojiPicker';
@@ -15,6 +15,7 @@ import MediaEmbed from './MediaEmbed';
 import ProfileCard from './ProfileCard';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
 import { useUIContext } from '../contexts/UIContext';
+import { SPOILER_SPLIT, hideSpoilers } from '../utils/spoiler';
 
 // Messages from the same author closer than this are shown as one group
 const NO_MESSAGES = [];
@@ -36,6 +37,26 @@ const writeLastRead = (key, ts) => {
 
 // @name, but not the middle of an e-mail address
 const MENTION_SPLIT = /(?<![\w.@])(@[a-zA-Z0-9_ğüşöçıİĞÜŞÖÇ]+)/g;
+
+/** ||spoiler||: hidden until clicked (or Enter/Space), then stays shown. */
+const Spoiler = ({ children }) => {
+    const [shown, setShown] = React.useState(false);
+    if (shown) return <span className="sz-spoiler is-shown">{children}</span>;
+    const reveal = (e) => { e.stopPropagation(); setShown(true); };
+    return (
+        <span
+            className="sz-spoiler"
+            role="button"
+            tabIndex={0}
+            title="Spoiler: göstermek için tıkla"
+            aria-label="Spoiler, göstermek için tıkla"
+            onClick={reveal}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reveal(e); } }}
+        >
+            <span aria-hidden="true">{children}</span>
+        </span>
+    );
+};
 
 /** Icon button in the channel header (pins, member list). */
 const HeaderIconButton = ({ label, icon, active, onClick, colors }) => (
@@ -104,7 +125,8 @@ const ChatArea = ({
     dmWelcomeActions = null, // friendship buttons under the DM welcome
     headerActionsTarget = null, // element in the channel header that receives pins / members / search
     showMemberList = true,
-    onToggleMemberList = null
+    onToggleMemberList = null,
+    slowmodeUntil = 0,  // ms timestamp until this user may send again (slow mode)
 }) => {
     const currentMessages = (selectedDM ? dmHistory : messages) || NO_MESSAGES;
     const fileInputRef = useRef(null);
@@ -140,6 +162,23 @@ const ChatArea = ({
 
     const canSendMessages = !selectedChannel || selectedDM || (myPermissions !== undefined ? hasPermission(myPermissions, PERMISSIONS.SEND_MESSAGES) : false);
     const canAttachFiles = !selectedChannel || selectedDM || (myPermissions !== undefined ? hasPermission(myPermissions, PERMISSIONS.ATTACH_FILES) : false);
+
+    // --- Slow mode (members who manage channels or messages are exempt, as on the server) ---
+    const channelSlowmode = (!selectedDM && selectedChannel?.slowmode) || 0;
+    const slowmodeExempt = hasPermission(myPermissions, PERMISSIONS.MANAGE_CHANNELS) || hasPermission(myPermissions, PERMISSIONS.MANAGE_MESSAGES);
+    const mySlowmode = channelSlowmode && !slowmodeExempt ? channelSlowmode : 0;
+    const [slowmodeNow, setSlowmodeNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        if (!mySlowmode || slowmodeUntil <= Date.now()) return undefined;
+        const id = setInterval(() => {
+            const now = Date.now();
+            setSlowmodeNow(now);
+            if (now >= slowmodeUntil) clearInterval(id);
+        }, 250);
+        return () => clearInterval(id);
+    }, [mySlowmode, slowmodeUntil]);
+    const slowmodeLeft = mySlowmode ? Math.max(0, Math.ceil((slowmodeUntil - slowmodeNow) / 1000)) : 0;
+    const formatWait = (s) => (s >= 3600 ? `${Math.round(s / 360) / 10} sa` : s >= 60 ? `${Math.floor(s / 60)} dk${s % 60 ? ` ${s % 60} sn` : ''}` : `${s} sn`);
 
     // Close emoji picker on outside click
     React.useEffect(() => {
@@ -378,8 +417,7 @@ const ChatArea = ({
 
     // --- Markdown renderers (mentions become pills) ---
     const markdownComponents = React.useMemo(() => {
-        const withMentions = (children) => React.Children.map(children, (child) => {
-            if (typeof child !== 'string') return child;
+        const mentionsIn = (child) => {
             const parts = child.split(MENTION_SPLIT);
             if (parts.length === 1) return child;
             return parts.map((part, i) => {
@@ -393,6 +431,14 @@ const ChatArea = ({
                     </span>
                 );
             });
+        };
+        const withMentions = (children) => React.Children.map(children, (child) => {
+            if (typeof child !== 'string') return child;
+            const pieces = child.split(SPOILER_SPLIT);
+            if (pieces.length === 1) return mentionsIn(child);
+            return pieces.map((piece, i) => (i % 2 === 0
+                ? <React.Fragment key={i}>{mentionsIn(piece)}</React.Fragment>
+                : <Spoiler key={i}>{mentionsIn(piece)}</Spoiler>));
         });
         return {
             p: ({ children }) => <p style={{ margin: 0 }}>{withMentions(children)}</p>,
@@ -573,7 +619,7 @@ const ChatArea = ({
                                                     onKeyDown={e => { if (e.key === 'Enter') jumpToMessage(msg.reply_to.id); }}
                                                     style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer', minWidth: 0 }}
                                                 >
-                                                    {msg.reply_to.text || 'Ek dosya'}
+                                                    {hideSpoilers(msg.reply_to.text) || 'Ek dosya'}
                                                 </span>
                                             </div>
                                         );
@@ -716,7 +762,8 @@ const ChatArea = ({
                                     )}
 
                                     {(() => {
-                                        const urlMatch = text.match(/(https?:\/\/[^\s]+)/);
+                                        // A link inside a spoiler gets no preview (it would give it away)
+                                        const urlMatch = hideSpoilers(text).match(/(https?:\/\/[^\s]+)/);
                                         if (urlMatch && !msg.attachment_url) {
                                             return <MediaEmbed url={urlMatch[0]} />;
                                         }
@@ -1062,8 +1109,10 @@ const ChatArea = ({
                                 if (inputText.trim() || attachment) {
                                     if (selectedDM) onSendDM();
                                     else {
-                                        onSendMessage(inputText, replyingTo?.id);
-                                        setReplyingTo(null);
+                                        if (onSendMessage(inputText, replyingTo?.id, mySlowmode) !== false) {
+                                            setReplyingTo(null);
+                                            setSlowmodeNow(Date.now());
+                                        }
                                     }
                                 }
                             }
@@ -1143,6 +1192,17 @@ const ChatArea = ({
                             </span>
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{typingText}</span>
                         </>
+                    )}
+                    {channelSlowmode > 0 && (
+                        <span
+                            className={`sz-slowmode${slowmodeLeft ? ' is-waiting' : ''}`}
+                            title={slowmodeExempt
+                                ? `Yavaş mod: ${formatWait(channelSlowmode)}. Senin için geçerli değil.`
+                                : `Yavaş mod açık: her ${formatWait(channelSlowmode)} bir mesaj gönderebilirsin.`}
+                        >
+                            <Timer size={14} aria-hidden="true" />
+                            {slowmodeLeft ? formatWait(slowmodeLeft) : slowmodeExempt ? 'Yavaş mod (muafsın)' : 'Yavaş mod'}
+                        </span>
                     )}
                 </div>
             </div>

@@ -131,7 +131,7 @@ async def list_user_servers(token: str):
         
         # For each server, get channels
         for s in servers:
-            c.execute("SELECT id, name, type, is_private, COALESCE(topic, '') AS topic FROM channels WHERE server_id = ?", (s['id'],))
+            c.execute("SELECT id, name, type, is_private, COALESCE(topic, '') AS topic, COALESCE(slowmode, 0) AS slowmode FROM channels WHERE server_id = ?", (s['id'],))
             channels = [dict(row) for row in c.fetchall()]
             # Locked channels the user can't access are left out entirely
             bypass = can_bypass_channel_locks(user['id'], s['id'])

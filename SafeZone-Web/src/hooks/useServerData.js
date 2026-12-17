@@ -377,7 +377,7 @@ export const useServerData = (authState) => {
         }
     };
 
-    const handleRenameChannel = async (channelId, newName, topic) => {
+    const handleRenameChannel = async (channelId, newName, topic, slowmode) => {
         if (!newName || newName.trim() === '') return false;
         try {
             const res = await fetch(getUrl('/channel/rename'), {
@@ -387,13 +387,18 @@ export const useServerData = (authState) => {
                     token: authState.token,
                     channel_id: channelId,
                     new_name: newName.trim(),
-                    ...(topic !== undefined ? { topic } : {})
+                    ...(topic !== undefined ? { topic } : {}),
+                    ...(slowmode !== undefined ? { slowmode } : {})
                 })
             });
             const data = await res.json();
             if (data.status === 'success') {
                 if (selectedChannel?.id === channelId) {
-                    setSelectedChannel(prev => ({ ...prev, name: newName.trim(), ...(topic !== undefined ? { topic } : {}) }));
+                    setSelectedChannel(prev => ({
+                        ...prev, name: newName.trim(),
+                        ...(topic !== undefined ? { topic } : {}),
+                        ...(slowmode !== undefined ? { slowmode } : {}),
+                    }));
                 }
                 fetchServers();
                 return true;

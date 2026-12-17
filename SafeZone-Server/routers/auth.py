@@ -3,6 +3,7 @@ from models import UserRegister, UserLogin, UserReset, TokenOnly, SessionRevoke,
 from database import get_db_connection
 from utils import log_event, rate_limit_check, safe_error, create_session, get_session, touch_session, password_problem, username_problem
 from state import revoke_session_sockets, broadcast_room_update
+from routers.twofa import is_enabled as twofa_enabled, check_second_factor, Login2FA
 import os
 import bcrypt
 import secrets
@@ -120,11 +121,77 @@ async def login(user: UserLogin, request: Request):
             conn.close()
             return {"status": "error", "message": "E-Posta veya şifre hatalı."}
         
+        # Two-factor authentication: the password was right, now the code is needed.
+        # The ticket proves the password step and works for a few minutes only.
+        if twofa_enabled(c, db_user['id']):
+            conn.close()
+            return {"status": "2fa_required", "ticket": _new_login_challenge(db_user['id'])}
+
         # New session for this device; other devices stay logged in
         new_token = create_session(c, db_user['id'], request.headers.get("user-agent"), client_ip)
         conn.commit()
         conn.close()
-        
+        return _login_payload(db_user, new_token)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return safe_error(e, "login")
+
+
+# ── Two-factor login step ────────────────────────────────────────────────────
+_login_challenges: dict = {}   # ticket -> {"user_id", "expires", "attempts"}
+LOGIN_CHALLENGE_TTL = 300
+LOGIN_CHALLENGE_ATTEMPTS = 5
+
+
+def _new_login_challenge(user_id: int) -> str:
+    import time as _t
+    now = _t.monotonic()
+    for k in [k for k, v in _login_challenges.items() if v["expires"] < now]:
+        _login_challenges.pop(k, None)
+    ticket = secrets.token_urlsafe(32)
+    _login_challenges[ticket] = {"user_id": user_id, "expires": now + LOGIN_CHALLENGE_TTL, "attempts": 0}
+    return ticket
+
+
+@router.post("/login/2fa")
+async def login_second_step(data: Login2FA, request: Request):
+    import time as _t
+    client_ip = request.client.host
+    allowed, err = rate_limit_check(client_ip, "login_2fa", max_attempts=10, window_seconds=300)
+    if not allowed:
+        return {"status": "error", "message": err}
+    challenge = _login_challenges.get(data.ticket or '')
+    if not challenge or challenge["expires"] < _t.monotonic():
+        _login_challenges.pop(data.ticket or '', None)
+        return {"status": "error", "code": "2fa_expired", "message": "Süre doldu. Lütfen tekrar giriş yap."}
+    challenge["attempts"] += 1
+    if challenge["attempts"] > LOGIN_CHALLENGE_ATTEMPTS:
+        _login_challenges.pop(data.ticket, None)
+        return {"status": "error", "code": "2fa_expired", "message": "Çok fazla hatalı deneme. Lütfen tekrar giriş yap."}
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        if not check_second_factor(c, challenge["user_id"], data.code):
+            conn.commit()
+            conn.close()
+            return {"status": "error", "message": "Doğrulama kodu hatalı."}
+        _login_challenges.pop(data.ticket, None)
+        c.execute("SELECT * FROM users WHERE id = ?", (challenge["user_id"],))
+        db_user = c.fetchone()
+        if not db_user:
+            conn.close()
+            return {"status": "error", "code": "2fa_expired", "message": "Lütfen tekrar giriş yap."}
+        new_token = create_session(c, db_user['id'], request.headers.get("user-agent"), client_ip)
+        conn.commit()
+        conn.close()
+        return _login_payload(db_user, new_token)
+    except Exception as e:
+        return safe_error(e, "login_2fa")
+
+
+def _login_payload(db_user, new_token):
+    try:
         return {
             "status": "success", 
             "token": new_token, 
@@ -140,9 +207,7 @@ async def login(user: UserLogin, request: Request):
             "custom_status": db_user['custom_status'],
         }
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return safe_error(e, "login")
+        return safe_error(e, "login_payload")
 
 @router.post("/verify")
 async def verify_token(data: dict):
@@ -222,6 +287,17 @@ async def reset_password(data: UserReset, request: Request):
         if not pin_ok:
             conn.close()
             return {"status": "error", "message": _RESET_FAIL_MSG}
+
+        # The recovery PIN alone must not get around two-factor authentication
+        if twofa_enabled(c, user['id']):
+            if not (data.totp_code or '').strip():
+                conn.close()
+                return {"status": "error", "code": "2fa_required",
+                        "message": "Bu hesapta iki adımlı doğrulama açık. Doğrulama uygulamandaki kodu ya da bir yedek kodu da gir."}
+            if not check_second_factor(c, user['id'], data.totp_code):
+                conn.commit()
+                conn.close()
+                return {"status": "error", "code": "2fa_required", "message": "Doğrulama kodu hatalı."}
             
         # Update Password
         new_hashed = bcrypt.hashpw(data.new_password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')

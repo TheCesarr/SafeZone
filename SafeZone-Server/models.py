@@ -17,6 +17,7 @@ class UserReset(BaseModel):
     email: str
     recovery_pin: str
     new_password: str
+    totp_code: Optional[str] = None  # needed when the account has two-factor authentication
 
 # --- SERVER ---
 class ServerCreate(BaseModel):
@@ -39,6 +40,7 @@ class ChannelRename(BaseModel):
     channel_id: str
     new_name: str
     topic: Optional[str] = None  # None = leave the topic as it is
+    slowmode: Optional[int] = None  # seconds between messages; None = leave as it is, 0 = off
 
 class ChannelDelete(BaseModel):
     token: str

@@ -2,6 +2,13 @@ import React, { useState } from 'react';
 import Modal from './Modal';
 import { Lock, TriangleAlert } from 'lucide-react';
 
+// Seconds between two messages per member (must match SLOWMODE_CHOICES on the server)
+const SLOWMODE_OPTIONS = [
+    [0, 'Kapalı'], [5, '5 saniye'], [10, '10 saniye'], [15, '15 saniye'], [30, '30 saniye'],
+    [60, '1 dakika'], [120, '2 dakika'], [300, '5 dakika'], [600, '10 dakika'], [900, '15 dakika'],
+    [1800, '30 dakika'], [3600, '1 saat'], [7200, '2 saat'], [21600, '6 saat'],
+];
+
 /**
  * Channel settings: rename + lock (role-restricted access).
  * A locked channel is visible only to members holding one of the selected roles.
@@ -10,6 +17,7 @@ import { Lock, TriangleAlert } from 'lucide-react';
 const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, onSavePermissions }) => {
     const [name, setName] = useState(channel?.name || '');
     const [topic, setTopic] = useState(channel?.topic || '');
+    const [slowmode, setSlowmode] = useState(channel?.slowmode || 0);
     const [isPrivate, setIsPrivate] = useState(!!channel?.is_private);
     const [roleIds, setRoleIds] = useState(() => new Set(channel?.allowed_role_ids || []));
     const [saving, setSaving] = useState(false);
@@ -35,7 +43,10 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
         setSaving(true);
         let ok = true;
         const topicChanged = topic.trim() !== (channel.topic || '').trim();
-        if (name.trim() !== channel.name || topicChanged) ok = await onRename(channel.id, name.trim(), topicChanged ? topic.trim() : undefined);
+        const slowmodeChanged = slowmode !== (channel.slowmode || 0);
+        if (name.trim() !== channel.name || topicChanged || slowmodeChanged) {
+            ok = await onRename(channel.id, name.trim(), topicChanged ? topic.trim() : undefined, slowmodeChanged ? slowmode : undefined);
+        }
         const permsChanged = isPrivate !== !!channel.is_private ||
             (isPrivate && JSON.stringify([...roleIds].sort()) !== JSON.stringify([...(channel.allowed_role_ids || [])].sort()));
         if (ok && permsChanged) ok = await onSavePermissions(channel.id, isPrivate, [...roleIds]);
@@ -70,6 +81,19 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
                         onChange={e => setTopic(e.target.value)}
                         style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '6px', border: `1px solid ${border}`, background: fieldBg, color: text, marginBottom: '18px', resize: 'vertical', font: 'inherit', fontSize: '14px' }}
                     />
+
+                    <label style={sectionLabel} htmlFor="channel-settings-slowmode">YAVAŞ MOD</label>
+                    <select
+                        id="channel-settings-slowmode"
+                        value={slowmode}
+                        onChange={e => setSlowmode(Number(e.target.value))}
+                        style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '6px', border: `1px solid ${border}`, background: fieldBg, color: text, font: 'inherit', fontSize: '14px' }}
+                    >
+                        {SLOWMODE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                    <div style={{ fontSize: '12px', color: muted, margin: '6px 0 18px' }}>
+                        Üyeler iki mesaj arasında bu kadar bekler. Kanalları veya mesajları yönetebilenler etkilenmez.
+                    </div>
                 </>
             )}
 

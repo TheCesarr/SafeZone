@@ -3,6 +3,7 @@ import { getUrl } from '../utils/api';
 import toast from '../utils/toast';
 import { Trash2, X } from 'lucide-react';
 import { PERMISSIONS as PERM, hasPermission } from '../utils/permissions';
+import { ReportsSettings, WordFilterSettings } from './ModerationSettings';
 
 // Audit log action -> readable Turkish label
 const AUDIT_LABELS = {
@@ -13,6 +14,7 @@ const AUDIT_LABELS = {
     ROLE_CREATE: 'rol oluşturdu', ROLE_UPDATE: 'rolü düzenledi', ROLE_DELETE: 'rolü sildi',
     ROLE_ASSIGN: 'bir üyeye rol verdi', ROLE_UNASSIGN: 'bir üyeden rol aldı',
     CHANNEL_CREATE: 'kanal oluşturdu', CHANNEL_RENAME: 'kanalı düzenledi', CHANNEL_DELETE: 'kanalı sildi',
+    WORD_FILTER_UPDATE: 'kelime filtresini değiştirdi', REPORT_RESOLVE: 'bir şikayeti çözdü', REPORT_DISMISS: 'bir şikayeti yoksaydı',
 };
 
 const PERMISSIONS = [
@@ -45,6 +47,7 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged, on
     const canBan = hasPermission(myPerms, PERM.BAN_MEMBERS);
     const canAudit = hasPermission(myPerms, PERM.MANAGE_SERVER);
     const canRoles = hasPermission(myPerms, PERM.MANAGE_ROLES);
+    const canReports = hasPermission(myPerms, PERM.MANAGE_MESSAGES);
 
     // Bans / audit log
     const [bans, setBans] = useState(null);
@@ -279,6 +282,8 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged, on
                         ['roles', 'Roller', canRoles],
                         ['bans', 'Yasaklar', canBan],
                         ['audit', 'Denetim Kaydı', canAudit],
+                        ['reports', 'Şikayetler', canReports],
+                        ['wordfilter', 'Kelime Filtresi', canAudit],
                     ].filter(([, , show]) => show).map(([id, label]) => (
                         <button
                             key={id}
@@ -307,8 +312,8 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged, on
             </div>
 
             {/* RIGHT CONTENT */}
-            <div style={{ flex: 1, backgroundColor: bgColor, display: 'flex', flexDirection: 'column' }}>
-                <div style={{ padding: '60px 40px', maxWidth: '800px', width: '100%', height: '100%', overflowY: 'auto' }}>
+            <div style={{ flex: 1, minWidth: 0, backgroundColor: bgColor, display: 'flex', flexDirection: 'column' }}>
+                <div style={{ padding: '60px 40px', maxWidth: '800px', width: '100%', height: '100%', overflowY: 'auto', boxSizing: 'border-box' }}>
 
                     {/* OVERVIEW TAB */}
                     {activeTab === 'overview' && (
@@ -501,6 +506,9 @@ const ServerSettings = ({ server, onClose, authState, colors, onRolesChanged, on
                             )}
                         </div>
                     )}
+
+                    {activeTab === 'reports' && <ReportsSettings server={server} authToken={authState.token} colors={colors} />}
+                    {activeTab === 'wordfilter' && <WordFilterSettings server={server} authToken={authState.token} colors={colors} />}
 
                     {/* AUDIT LOG TAB */}
                     {activeTab === 'audit' && (

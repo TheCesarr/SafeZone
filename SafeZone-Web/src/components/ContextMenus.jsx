@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-    Bell, BellOff, Check, ChevronDown, ChevronRight, CirclePlus, Copy, Gavel, LogOut, Pencil, Settings,
+    Bell, BellOff, Check, ChevronDown, ChevronRight, CirclePlus, Copy, Flag, Gavel, LogOut, Pencil, Settings,
     Pin, PinOff, Reply, ShieldBan, SmilePlus, Tag, Trash2, UserMinus, UserPlus,
 } from 'lucide-react';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
@@ -321,7 +321,7 @@ export const UserContextMenu = ({ contextMenu, onAddFriend, onBlock, onCopyId, o
     );
 };
 
-export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onReactClick, onPin, onCopyId, myPermissions }) => {
+export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onReactClick, onPin, onCopyId, onReport, myPermissions }) => {
     if (!contextMenu) return null;
     const isMe = contextMenu.msg.sender === contextMenu.currentUser?.username;
     const canManageMessages = myPermissions ? hasPermission(myPermissions, PERMISSIONS.MANAGE_MESSAGES) : false;
@@ -338,6 +338,12 @@ export const MessageContextMenu = ({ contextMenu, onDelete, onEdit, onReply, onR
             {(canEdit || canDelete) && <Divider />}
             {canEdit && <MenuItem label="Mesajı Düzenle" icon={Pencil} onClick={() => onEdit(contextMenu.msg)} />}
             {canDelete && <MenuItem label="Mesajı Sil" icon={Trash2} danger onClick={() => onDelete(contextMenu.msg)} />}
+            {!isMe && onReport && (
+                <>
+                    {!(canEdit || canDelete) && <Divider />}
+                    <MenuItem label="Mesajı Bildir" icon={Flag} danger onClick={() => onReport(contextMenu.msg)} />
+                </>
+            )}
             <Divider />
             <MenuItem
                 label="Mesaj ID'sini Kopyala"

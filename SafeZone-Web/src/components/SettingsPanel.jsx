@@ -5,8 +5,9 @@ import toast from '../utils/toast';
 import { useNotificationContext } from '../contexts/NotificationContext';
 import { useAuthContext } from '../contexts/AuthContext';
 import AccountSettings from './AccountSettings';
+import AboutSettings from './AboutSettings';
 import {
-    Bell, Camera, Check, CircleCheck, Headphones, Info, Keyboard, LogOut, Mic, MicOff, Moon,
+    Bell, Camera, Check, CircleCheck, Headphones, Info, Keyboard, LogOut, Mic, MicOff, Monitor, Moon,
     Palette, Shield, Sun, TriangleAlert, User, X,
 } from 'lucide-react';
 
@@ -28,20 +29,25 @@ const NAV = [
             { id: 'notifications', label: 'Bildirimler', icon: Bell, desc: 'Bu cihazdaki sesler ve bildirimler.' },
             { id: 'appearance', label: 'Görünüm', icon: Palette, desc: 'Tema rengi ve aydınlık/karanlık mod.' },
             { id: 'keybinds', label: 'Tuş Atamaları', icon: Keyboard, desc: 'Mikrofon ve ses için kısayollar.' },
+            // Only in the desktop app (tray and start-with-Windows live in the Electron main process)
+            ...(typeof window !== 'undefined' && window.SAFEZONE_API?.getDesktopSettings
+                ? [{ id: 'windows', label: 'Windows Ayarları', icon: Monitor, desc: 'Sistem tepsisi ve açılışta başlatma.' }]
+                : []),
+            { id: 'about', label: 'Hakkında', icon: Info, desc: 'Sürüm, sürüm notları ve bağlantılar.' },
         ],
     },
 ];
 const TABS = NAV.flatMap(g => g.items);
 
 /** Accessible on/off switch row */
-const ToggleRow = ({ label, description, checked, onChange }) => (
-    <label className="sz-set-row">
+const ToggleRow = ({ label, description, checked, onChange, disabled = false }) => (
+    <label className={`sz-set-row${disabled ? ' is-disabled' : ''}`}>
         <span>
             <span className="sz-set-row-label">{label}</span>
             {description && <span className="sz-set-row-desc">{description}</span>}
         </span>
         <span className="sz-switch">
-            <input type="checkbox" role="switch" checked={!!checked} onChange={e => onChange(e.target.checked)} />
+            <input type="checkbox" role="switch" checked={!!checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
             <span aria-hidden="true" />
         </span>
     </label>
@@ -115,6 +121,16 @@ const SettingsPanelInner = ({
     useEffect(() => {
         window.SAFEZONE_API?.isGlobalPttAvailable?.().then(ok => setGlobalPttAvailable(!!ok)).catch(() => {});
     }, []);
+
+    // ── Desktop (tray / start with Windows) ──────────────
+    const [desktop, setDesktop] = useState(null);
+    useEffect(() => {
+        window.SAFEZONE_API?.getDesktopSettings?.().then(setDesktop).catch(() => {});
+    }, []);
+    const updateDesktop = (patch) => {
+        setDesktop(d => (d ? { ...d, ...patch } : d));
+        window.SAFEZONE_API.setDesktopSettings(patch).then(setDesktop).catch(() => toast.error('Ayar kaydedilemedi.'));
+    };
     useEffect(() => {
         if (!capturingKeybind) return;
         // Capture phase on window: runs before the app's own shortcut listeners,
@@ -450,6 +466,26 @@ const SettingsPanelInner = ({
                                 checked={notifications.device.dms} onChange={v => notifications.updateDevicePrefs({ dms: v })} />
                         </div>
                     )}
+
+                    {activeTab === 'windows' && (
+                        <div className="sz-set-narrow">
+                            {!desktop ? <p className="sz-set-hint" role="status">Yükleniyor…</p> : (
+                                <>
+                                    <ToggleRow label="Kapatınca sistem tepsisine küçült"
+                                        description="Pencereyi kapatınca SafeZone arka planda çalışmaya devam eder, sesli görüşme kesilmez. Tamamen kapatmak için tepsideki simgeye sağ tıklayıp Çıkış de."
+                                        checked={desktop.closeToTray} onChange={v => updateDesktop({ closeToTray: v })} />
+                                    <ToggleRow label="Windows açılınca başlat"
+                                        description={desktop.canAutoStart ? 'Bilgisayarı açtığında SafeZone kendiliğinden başlar.' : 'Yalnızca kurulu uygulamada kullanılabilir.'}
+                                        checked={desktop.openAtLogin} disabled={!desktop.canAutoStart} onChange={v => updateDesktop({ openAtLogin: v })} />
+                                    <ToggleRow label="Küçültülmüş başlat"
+                                        description="Windows ile açılınca pencere göstermeden sistem tepsisinde başlar."
+                                        checked={desktop.startMinimized} disabled={!desktop.canAutoStart || !desktop.openAtLogin} onChange={v => updateDesktop({ startMinimized: v })} />
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                    {activeTab === 'about' && <AboutSettings />}
 
                     {activeTab === 'appearance' && (
                         <div>

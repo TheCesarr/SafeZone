@@ -8,6 +8,7 @@ import toast from '../utils/toast';
 import {
     decideChannelAlert, isMutedEntry, loadDevicePrefs, resolveTarget, saveDevicePrefs, settingKey,
 } from '../utils/notificationPrefs';
+import { hideSpoilers } from '../utils/spoiler';
 
 /**
  * Everything about "should this ping me?":
@@ -22,7 +23,10 @@ const NotificationContext = createContext(null);
 
 const isWindowFocused = () => !document.hidden && document.hasFocus();
 
-const truncate = (text, n = 80) => (text && text.length > n ? `${text.slice(0, n)}…` : text || '');
+const truncate = (raw, n = 80) => {
+    const text = hideSpoilers(raw);
+    return text && text.length > n ? `${text.slice(0, n)}…` : text || '';
+};
 
 const showDesktopNotification = (title, body, target) => {
     if (window.SAFEZONE_API?.notify) {

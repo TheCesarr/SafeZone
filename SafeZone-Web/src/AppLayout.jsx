@@ -7,6 +7,8 @@ import { useChatContext } from './contexts/ChatContext';
 import { useVoiceContext } from './contexts/VoiceContext';
 import { useLobbyContext } from './contexts/LobbyContext';
 import toast from './utils/toast';
+import { copyInvite } from './utils/copyInvite';
+import { extractInviteCode } from './utils/links';
 import { PERMISSIONS, hasPermission } from './utils/permissions';
 
 import ServerSidebar from './components/ServerSidebar';
@@ -16,6 +18,7 @@ import MemberList from './components/MemberList';
 import VoiceRoom from './components/VoiceRoom';
 import FriendsDashboard from './components/FriendsDashboard';
 import ChannelSettingsModal from './components/ChannelSettingsModal';
+import ReportModal from './components/ReportModal';
 import { preloadEmojiPickerWhenIdle } from './utils/lazyEmojiPicker';
 
 // Opened on demand: kept out of the startup bundle
@@ -76,6 +79,7 @@ const AppLayout = () => {
 
     const [showSettings, setShowSettings] = useState(false);
     const [showServerSettings, setShowServerSettings] = useState(false);
+    const [reportMessage, setReportMessage] = useState(null); // channel message being reported
 
     const [channelListWidth, setChannelListWidth] = useState(240);
     const [memberListWidth] = useState(240);
@@ -267,13 +271,21 @@ const AppLayout = () => {
 
     const handleShareServer = useCallback((serverId) => {
         const srv = serverData.myServers.find(s => s.id === serverId);
-        if (srv?.invite_code) {
-            navigator.clipboard.writeText(srv.invite_code)
-                .then(() => toast.success(`Davet kodu kopyalandı: ${srv.invite_code}`))
-                .catch(() => toast.info(`Davet kodu: ${srv.invite_code}`));
-        }
+        if (srv?.invite_code) copyInvite(srv.invite_code);
         setContextMenu(null);
     }, [serverData.myServers]);
+
+    // safezone://davet/KOD from the website: open the join dialog with the code filled in.
+    // The user still confirms with "Katıl"; a link never joins a server on its own.
+    useEffect(() => {
+        if (!window.SAFEZONE_API?.onDeepLink) return undefined;
+        return window.SAFEZONE_API.onDeepLink((link) => {
+            if (link?.type !== 'invite' || !link.code) return;
+            setShowCreateServer(false);
+            setModalInput(link.code);
+            setShowJoinServer(true);
+        });
+    }, []);
 
     useEffect(() => { const c = () => setContextMenu(null); if (contextMenu) document.addEventListener('click', c); return () => document.removeEventListener('click', c); }, [contextMenu]);
     useEffect(() => { const c = () => setUserContextMenu(null); if (userContextMenu) document.addEventListener('click', c); return () => document.removeEventListener('click', c); }, [userContextMenu]);
@@ -424,6 +436,7 @@ const AppLayout = () => {
                                 inputText={chat.inputText}
                                 setInputText={chat.setInputText}
                                 onSendMessage={chat.sendChatMessage}
+                                slowmodeUntil={chat.slowmodeUntil}
                                 onSendDM={() => { lobby.sendDM(chat.inputText); chat.setInputText(''); }}
                                 handleTyping={lobby.selectedDM ? lobby.sendDMTyping : chat.handleTyping}
                                 typingUsers={lobby.selectedDM ? (lobby.dmTypingUser ? new Set([lobby.dmTypingUser]) : new Set()) : chat.typingUsers}
@@ -580,11 +593,11 @@ const AppLayout = () => {
 
             {showJoinServer && (
                 <Modal title="Sunucuya Katıl" onClose={() => { setShowJoinServer(false); setModalInput(''); }} colors={colors}>
-                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Arkadaşının attığı davet kodunu gir.</p>
-                    <input autoFocus type="text" placeholder="Davet Kodu" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
+                    <p style={{ color: colors.textSecondary, marginTop: 0, marginBottom: '16px' }}>Arkadaşının attığı davet kodunu ya da linkini yapıştır.</p>
+                    <input autoFocus type="text" placeholder="Davet kodu veya linki" value={modalInput} onChange={e => setModalInput(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter') { const ok = await serverData.handleJoinServer(extractInviteCode(modalInput)); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } } }} style={{ width: '100%', boxSizing: 'border-box', padding: '10px', borderRadius: '4px', border: 'none', background: colors.rail, color: colors.text, fontSize: '15px' }} />
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '16px' }}>
                         <button onClick={() => { setShowJoinServer(false); setModalInput(''); }} style={{ padding: '8px 16px', background: 'transparent', color: colors.text, border: 'none', cursor: 'pointer' }}>İptal</button>
-                        <button onClick={async () => { const ok = await serverData.handleJoinServer(modalInput); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
+                        <button onClick={async () => { const ok = await serverData.handleJoinServer(extractInviteCode(modalInput)); if (ok) { setShowJoinServer(false); setModalInput(''); setShowFriendsList(false); lobby.setSelectedDM(null); } }} style={{ padding: '8px 16px', background: colors.accent, color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Katıl</button>
                     </div>
                 </Modal>
             )}
@@ -757,7 +770,18 @@ const AppLayout = () => {
                     navigator.clipboard?.writeText(id).then(() => toast.success('Mesaj ID kopyalandı.')).catch(() => toast.error('Kopyalanamadı.'));
                     chat.setMessageContextMenu(null);
                 }}
+                onReport={lobby.selectedDM ? undefined : (msg) => { setReportMessage(msg); setTimeout(() => chat.setMessageContextMenu(null), 0); }}
             />
+
+            {reportMessage && (
+                <ReportModal
+                    message={reportMessage}
+                    senderName={serverData.serverMembers?.find(m => m.username === reportMessage.sender)?.display_name}
+                    authToken={authState.token}
+                    colors={colors}
+                    onClose={() => setReportMessage(null)}
+                />
+            )}
 
             {/* Screen Share Overlay */}
             {webrtc.isScreenSharing && webrtc.screenStreamRef.current && serverData.selectedChannel?.type !== 'voice' && (

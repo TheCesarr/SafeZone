@@ -5,7 +5,8 @@ import hashlib
 import bcrypt
 from contextlib import contextmanager
 
-DB_NAME = "safezone.db"
+# SAFEZONE_DB lets the tests use a throwaway database; the server itself uses safezone.db
+DB_NAME = os.environ.get("SAFEZONE_DB", "safezone.db")
 
 
 def hash_token(token) -> str:
@@ -395,6 +396,69 @@ MIGRATIONS = [
     (16, "Re-apply channels.is_private (version 4 collision after merge)",
      """
      ALTER TABLE channels ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0;
+     """),
+
+    # ── v17: slow mode, seconds a member waits between two messages in a text channel (0 = off)
+    (17, "channels.slowmode", "ALTER TABLE channels ADD COLUMN slowmode INTEGER NOT NULL DEFAULT 0;"),
+
+    # ── v18: message reports (routers/moderation.py). The message text is copied in, so a
+    # deleted message can still be reviewed; users are SET NULL when an account is deleted.
+    (18, "reports",
+     """
+     CREATE TABLE IF NOT EXISTS reports (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         server_id TEXT NOT NULL,
+         channel_id TEXT,
+         message_id INTEGER,
+         reporter_id INTEGER,
+         reported_user_id INTEGER,
+         reason TEXT NOT NULL,
+         details TEXT,
+         message_excerpt TEXT,
+         status TEXT NOT NULL DEFAULT 'open',
+         handled_by INTEGER,
+         handled_at TIMESTAMP,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+         FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE,
+         FOREIGN KEY(reporter_id) REFERENCES users(id) ON DELETE SET NULL,
+         FOREIGN KEY(reported_user_id) REFERENCES users(id) ON DELETE SET NULL,
+         FOREIGN KEY(handled_by) REFERENCES users(id) ON DELETE SET NULL
+     );
+     CREATE INDEX IF NOT EXISTS idx_reports_server_status ON reports(server_id, status);
+     CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_once ON reports(reporter_id, message_id);
+     """),
+
+    # ── v19: per-server word filter, a JSON list of words (routers/moderation.py)
+    (19, "servers.word_filter", "ALTER TABLE servers ADD COLUMN word_filter TEXT NOT NULL DEFAULT '';"),
+
+    # ── v20: optional two-factor authentication (totp.py, routers/twofa.py). backup_codes holds
+    # SHA-256 hashes of the unused backup codes; last_step stops a code from being used twice.
+    (20, "user_totp",
+     """
+     CREATE TABLE IF NOT EXISTS user_totp (
+         user_id INTEGER PRIMARY KEY,
+         secret TEXT NOT NULL,
+         enabled INTEGER NOT NULL DEFAULT 0,
+         backup_codes TEXT NOT NULL DEFAULT '[]',
+         last_step INTEGER NOT NULL DEFAULT 0,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     """),
+
+    # ── v21: e-mailed password reset codes (routers/recovery.py), stored as SHA-256 hashes
+    (21, "password_resets",
+     """
+     CREATE TABLE IF NOT EXISTS password_resets (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         code_hash TEXT NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         expires_at TIMESTAMP NOT NULL,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
      """),
 ]
 

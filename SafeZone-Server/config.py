@@ -60,3 +60,19 @@ TURN_TTL_SECONDS = int(os.environ.get("TURN_TTL_SECONDS", "43200"))  # 12h
 # Sessions: one per logged-in device. Expires after this many days without use
 # (each use slides the expiry forward). Logging out / "log out other devices" ends them at once.
 SESSION_TTL_DAYS = int(os.environ.get("SESSION_TTL_DAYS", "30"))
+
+# E-mail (optional): sends password reset codes. Leave SMTP_HOST empty to turn it off;
+# users can then still reset with their recovery PIN. Example for a mail provider:
+#   SMTP_HOST=smtp.example.com
+#   SMTP_PORT=587
+#   SMTP_SECURITY=starttls        # starttls (port 587), ssl (port 465) or none (local relay only)
+#   SMTP_USER=no-reply@example.com
+#   SMTP_PASSWORD=<app password>
+#   SMTP_FROM=SafeZone <no-reply@example.com>
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+SMTP_SECURITY = os.environ.get("SMTP_SECURITY", "starttls").strip().lower()
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+SMTP_FROM = os.environ.get("SMTP_FROM", "").strip()
+MAIL_ENABLED = bool(SMTP_HOST and SMTP_FROM)

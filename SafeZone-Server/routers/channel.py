@@ -48,6 +48,10 @@ async def create_channel(data: ChannelCreate):
         traceback.print_exc()
         return safe_error(e)
 
+# Slow mode steps offered in the channel settings (seconds, 0 = off, at most 6 hours)
+SLOWMODE_CHOICES = {0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600}
+
+
 @router.post("/rename")
 async def rename_channel(data: ChannelRename):
     try:
@@ -80,6 +84,11 @@ async def rename_channel(data: ChannelRename):
         c.execute("UPDATE channels SET name = ? WHERE id = ?", (new_name, data.channel_id))
         if data.topic is not None:
             c.execute("UPDATE channels SET topic = ? WHERE id = ?", (data.topic.strip()[:1024], data.channel_id))
+        if data.slowmode is not None:
+            if data.slowmode not in SLOWMODE_CHOICES:
+                conn.close()
+                return {"status": "error", "message": "Geçersiz yavaş mod süresi."}
+            c.execute("UPDATE channels SET slowmode = ? WHERE id = ?", (data.slowmode, data.channel_id))
         conn.commit()
         conn.close()
         
