@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo, lazy, Suspense } from 'react';
 import { AtSign, Hash, Home, MessageSquareText, Volume2 } from 'lucide-react';
 import { useAuthContext } from './contexts/AuthContext';
 import { useUIContext } from './contexts/UIContext';
@@ -16,9 +16,12 @@ import MemberList from './components/MemberList';
 import VoiceRoom from './components/VoiceRoom';
 import FriendsDashboard from './components/FriendsDashboard';
 import ChannelSettingsModal from './components/ChannelSettingsModal';
-import ServerSettings from './components/ServerSettings';
-import SettingsPanel from './components/SettingsPanel';
-import AdminDashboard from './components/AdminDashboard';
+import { preloadEmojiPickerWhenIdle } from './utils/lazyEmojiPicker';
+
+// Opened on demand: kept out of the startup bundle
+const ServerSettings = lazy(() => import('./components/ServerSettings'));
+const SettingsPanel = lazy(() => import('./components/SettingsPanel'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 import CommandPalette from './components/CommandPalette';
 import StreamOverlay from './components/StreamOverlay';
 import Modal from './components/Modal';
@@ -117,6 +120,8 @@ const AppLayout = () => {
         window.addEventListener('safezone:navigate', onNavigate);
         return () => window.removeEventListener('safezone:navigate', onNavigate);
     }, []);
+    // The emoji picker is code-split; fetch it in the background once the app is idle
+    useEffect(() => { preloadEmojiPickerWhenIdle(); }, []);
 
     // --- Channel selection effect ---
     useEffect(() => {
@@ -275,13 +280,15 @@ const AppLayout = () => {
     // --- Admin View ---
     if (authState.user?.is_sysadmin && adminView && buildType === 'admin') {
         return (
-            <AdminDashboard
-                authState={authState}
-                onLogout={doLogout}
-                colors={colors}
-                onJoinServer={(server) => { setAdminView(false); if (server) serverData.selectServer(server); }}
-                onSwitchToClient={() => setAdminView(false)}
-            />
+            <Suspense fallback={<div className="sz-lazy-screen" role="status">Yönetim paneli yükleniyor…</div>}>
+                <AdminDashboard
+                    authState={authState}
+                    onLogout={doLogout}
+                    colors={colors}
+                    onJoinServer={(server) => { setAdminView(false); if (server) serverData.selectServer(server); }}
+                    onSwitchToClient={() => setAdminView(false)}
+                />
+            </Suspense>
         );
     }
 
@@ -594,7 +601,9 @@ const AppLayout = () => {
             )}
 
 
-            {/* SETTINGS */}
+            {/* SETTINGS (code-split: fetched the first time it is opened) */}
+            {showSettings && (
+            <Suspense fallback={null}>
             <SettingsPanel
                 show={showSettings}
                 onClose={() => setShowSettings(false)}
@@ -619,15 +628,19 @@ const AppLayout = () => {
                 setIsPTTMode={setIsPTTMode}
                 getFriendlyName={getFriendlyName}
             />
+            </Suspense>
+            )}
 
             {showServerSettings && (
-                <ServerSettings
-                    server={serverData.selectedServer}
-                    onClose={() => setShowServerSettings(false)}
-                    authState={authState}
-                    colors={colors}
-                    onRolesChanged={() => { serverData.fetchRoles(serverData.selectedServer?.id); serverData.fetchMembers(serverData.selectedServer?.id); }}
-                />
+                <Suspense fallback={null}>
+                    <ServerSettings
+                        server={serverData.selectedServer}
+                        onClose={() => setShowServerSettings(false)}
+                        authState={authState}
+                        colors={colors}
+                        onRolesChanged={() => { serverData.fetchRoles(serverData.selectedServer?.id); serverData.fetchMembers(serverData.selectedServer?.id); }}
+                    />
+                </Suspense>
             )}
 
             {/* CONTEXT MENUS */}

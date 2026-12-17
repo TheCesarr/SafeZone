@@ -3139,3 +3139,15 @@ select.sz-input { cursor: pointer; }
 
 /* Empty screen for the moment before the server address is known */
 .sz-boot { position: fixed; inset: 0; background: var(--sz-background, #313338); }
+
+/* Placeholders while a code-split piece loads */
+.sz-emoji-loading {
+  display: flex; align-items: center; justify-content: center;
+  background: var(--sz-card); color: var(--sz-text-muted); font-size: 13px;
+  border-radius: 8px;
+}
+.sz-lazy-screen {
+  display: flex; align-items: center; justify-content: center;
+  width: 100vw; height: 100vh;
+  background: var(--sz-background); color: var(--sz-text-muted);
+}

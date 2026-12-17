@@ -9,7 +9,7 @@ import ReactMarkdown from 'react-markdown';
 import { CirclePlus, Ellipsis, FileText, Hash, History, LoaderCircle, Paperclip, Pencil, Pin, Reply, Search, Smile, SmilePlus, Users, X } from 'lucide-react';
 import { parseTs, dayKey, formatDay, formatTime, formatStamp, formatFull } from '../utils/time';
 import remarkGfm from 'remark-gfm';
-import EmojiPicker from 'emoji-picker-react';
+import EmojiPicker from './EmojiPicker';
 import { MessageContextMenu, UserContextMenu } from './ContextMenus';
 import MediaEmbed from './MediaEmbed';
 import ProfileCard from './ProfileCard';
