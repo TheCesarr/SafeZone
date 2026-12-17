@@ -1,6 +1,7 @@
 #!/bin/bash
 # SafeZone TURN (coturn) kurulumu — VDS'te root olarak bir kez calistir:
-#   bash /root/SafeZone/install_turn.sh
+#   bash /opt/safezone/install_turn.sh
+# (install_safezone.sh bunu kendisi de cagirir)
 #
 # Ne yapar:
 #  - coturn kurar, "use-auth-secret" modunda yapilandirir (kisa omurlu sifreler,
@@ -11,7 +12,10 @@
 #  - Guvenlik duvarinda gerekli portlari acar (ufw varsa)
 set -euo pipefail
 
-SAFEZONE_DIR="/root/SafeZone"
+# Yeni kurulum /opt/safezone; eski kurulum /root/SafeZone
+if [ -z "${SAFEZONE_DIR:-}" ]; then
+    if [ -d /opt/safezone ]; then SAFEZONE_DIR=/opt/safezone; else SAFEZONE_DIR=/root/SafeZone; fi
+fi
 ENV_FILE="$SAFEZONE_DIR/SafeZone-Server/.env"
 TURN_PORT=3478
 RELAY_MIN=49160
@@ -113,6 +117,10 @@ sed -i '/^TURN_SECRET=/d;/^TURN_URLS=/d' "$ENV_FILE"
     echo "TURN_SECRET=$SECRET"
     echo "TURN_URLS=turn:$PUBLIC_IP:$TURN_PORT?transport=udp,turn:$PUBLIC_IP:$TURN_PORT?transport=tcp"
 } >> "$ENV_FILE"
+# Servis ayri bir kullaniciyla calisiyorsa .env'i okuyabilmeli
+if id safezone >/dev/null 2>&1; then
+    chown safezone:safezone "$ENV_FILE"
+fi
 
 systemctl enable coturn
 systemctl restart coturn
