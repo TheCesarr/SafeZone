@@ -547,6 +547,8 @@ const AppLayout = () => {
                     ref={el => {
                         if (!webrtc.remoteAudioRefs?.current) return;
                         const key = user.uuid || user.username;
+                        // Unmounting (they left): drop the entry so no loop meets a null element
+                        if (!el) { delete webrtc.remoteAudioRefs.current[key]; return; }
                         if (!webrtc.remoteAudioRefs.current[key]) webrtc.remoteAudioRefs.current[key] = [];
                         webrtc.remoteAudioRefs.current[key][0] = el;
                         if (el && webrtc.remoteStreams && webrtc.remoteStreams[key]) {
@@ -639,6 +641,7 @@ const AppLayout = () => {
                         authState={authState}
                         colors={colors}
                         onRolesChanged={() => { serverData.fetchRoles(serverData.selectedServer?.id); serverData.fetchMembers(serverData.selectedServer?.id); }}
+                        onServerUpdated={serverData.fetchServers}
                     />
                 </Suspense>
             )}
@@ -684,10 +687,22 @@ const AppLayout = () => {
             )}
 
             <UserContextMenu
-                contextMenu={userContextMenu}
+                // Roles come from the live member list, so the submenu ticks update right after a change
+                contextMenu={userContextMenu?.user ? {
+                    ...userContextMenu,
+                    user: {
+                        ...userContextMenu.user,
+                        roles: serverData.serverMembers.find(m => m.username === userContextMenu.user.username)?.roles ?? userContextMenu.user.roles,
+                    },
+                } : userContextMenu}
                 onAddFriend={(u) => serverData.addFriend(u.username + '#' + (u.discriminator || '0000'))}
                 onBlock={serverData.blockUser}
-                onCopyId={(id) => { navigator.clipboard.writeText(id); setUserContextMenu(null); }}
+                onCopyId={(id) => {
+                    if (id) navigator.clipboard.writeText(id).then(() => toast.success('Kullanıcı ID kopyalandı.')).catch(() => toast.error('Kopyalanamadı.'));
+                    setUserContextMenu(null);
+                }}
+                isFriend={!!userContextMenu?.user && serverData.friends.some(f => f.username === userContextMenu.user.username)}
+                isSelf={!!userContextMenu?.user && userContextMenu.user.username === authState.user?.username}
                 onMute={handleRemoteMute}
                 onVolumeChange={handleRemoteVolume}
                 volume={userContextMenu?.user ? getUserVolume(userContextMenu.user.uuid || userContextMenu.user.username) : 1}
@@ -726,9 +741,16 @@ const AppLayout = () => {
                         const data = await res.json();
                         if (data.status === 'success') {
                             chat.setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: !isPinned } : m));
+                            toast.success(isPinned ? 'Sabitleme kaldırıldı.' : 'Mesaj sabitlendi.');
+                        } else {
+                            toast.error(data.message || 'İşlem başarısız.');
                         }
-                    } catch (e) { console.error(e); }
+                    } catch (e) { console.error(e); toast.error('Bağlantı hatası.'); }
                     setTimeout(() => chat.setMessageContextMenu(null), 0);
+                }}
+                onCopyId={(id) => {
+                    navigator.clipboard?.writeText(id).then(() => toast.success('Mesaj ID kopyalandı.')).catch(() => toast.error('Kopyalanamadı.'));
+                    chat.setMessageContextMenu(null);
                 }}
             />
 

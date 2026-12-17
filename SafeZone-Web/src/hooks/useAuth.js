@@ -38,8 +38,10 @@ export const useAuth = () => {
                                 email: data.email,
                                 is_sysadmin: data.is_sysadmin,
                                 avatar_url: data.avatar_url || null,
-                                avatar_color: data.avatar_color || '#5865F2',
-                                status: data.user_status || 'online'
+                                avatar_color: data.avatar_color || '#7B61FF',
+                                // what the user picked (online/idle/dnd/invisible), shown in the footer
+                                status: data.preferred_status || data.user_status || 'online',
+                                custom_status: data.custom_status || ''
                             }
                         });
                     } else {
@@ -82,8 +84,10 @@ export const useAuth = () => {
                         email: data.email,
                         is_sysadmin: data.is_sysadmin,
                         avatar_url: data.avatar_url || null,
-                        avatar_color: data.avatar_color || '#5865F2',
-                        status: data.user_status || 'online'
+                        avatar_color: data.avatar_color || '#7B61FF',
+                        // what the user picked (online/idle/dnd/invisible), shown in the footer
+                        status: data.preferred_status || data.user_status || 'online',
+                        custom_status: data.custom_status || ''
                     }
                 });
             } else {

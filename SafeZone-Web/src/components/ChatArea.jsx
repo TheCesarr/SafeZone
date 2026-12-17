@@ -109,6 +109,15 @@ const ChatArea = ({
     const currentMessages = (selectedDM ? dmHistory : messages) || NO_MESSAGES;
     const fileInputRef = useRef(null);
     const inputRef = useRef(null);
+    const [lightbox, setLightbox] = React.useState(null); // { url, name } of the image opened large
+
+    // ESC closes the image viewer
+    React.useEffect(() => {
+        if (!lightbox) return;
+        const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); setLightbox(null); } };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [lightbox]);
     const messagesEndRef = useRef(null);
     const scrollContainerRef = useRef(null);
     const emojiPickerRef = useRef(null);
@@ -201,6 +210,12 @@ const ChatArea = ({
         if (!container) return;
         if (container.scrollHeight - container.scrollTop - container.clientHeight < 120) container.scrollTop = container.scrollHeight;
     }, [replyingTo, attachment]);
+
+    // "Yanıtla": put the cursor in the composer so you can type the reply right away
+    const replyingToId = replyingTo?.id;
+    React.useEffect(() => {
+        if (replyingToId) inputRef.current?.focus();
+    }, [replyingToId]);
 
     // Infinite scroll: detect scroll to top
     const handleScroll = useCallback(() => {
@@ -677,7 +692,7 @@ const ChatArea = ({
                                                     src={getUrl(msg.attachment_url)}
                                                     alt={msg.attachment_name || 'Resim'}
                                                     style={{ maxWidth: 'min(400px, 100%)', maxHeight: '320px', borderRadius: '8px', cursor: 'pointer', display: 'block' }}
-                                                    onClick={() => window.open(getUrl(msg.attachment_url), '_blank')}
+                                                    onClick={() => setLightbox({ url: getUrl(msg.attachment_url), name: msg.attachment_name || 'Resim' })}
                                                 />
                                             ) : msg.attachment_type === 'video' ? (
                                                 <video src={getUrl(msg.attachment_url)} controls style={{ maxWidth: 'min(400px, 100%)', borderRadius: '8px', display: 'block' }} />
@@ -952,7 +967,7 @@ const ChatArea = ({
                                 onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.06)'}
                                 onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                             >
-                                <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: member.avatar_color || '#5865F2', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', fontWeight: 'bold', color: '#fff' }}>
+                                <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: member.avatar_color || '#7B61FF', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', fontWeight: 'bold', color: '#fff' }}>
                                     {member.username.slice(0, 2).toUpperCase()}
                                 </div>
                                 <span style={{ fontWeight: '500' }}>{member.display_name || member.username}</span>
@@ -964,9 +979,12 @@ const ChatArea = ({
                 <div className="chat-input-wrapper" style={{ opacity: canSendMessages ? 1 : 0.6, borderRadius: (replyingTo || attachment) ? '0 0 8px 8px' : undefined }}>
                     <input type="file" ref={fileInputRef} onChange={handleFileSelect} style={{ display: 'none' }} disabled={!canAttachFiles} />
                     {canAttachFiles && (
-                        <span
+                        <button
+                            type="button"
+                            disabled={isUploading}
                             onClick={() => { if (!isUploading && canAttachFiles) fileInputRef.current?.click() }}
                             style={{
+                                background: 'none', border: 'none', font: 'inherit',
                                 cursor: 'pointer',
                                 marginRight: '10px',
                                 color: isUploading ? colors.warning : colors.textSecondary,
@@ -979,11 +997,10 @@ const ChatArea = ({
                             onMouseEnter={e => { e.currentTarget.style.color = colors.text; }}
                             onMouseLeave={e => { e.currentTarget.style.color = isUploading ? colors.warning : colors.textSecondary; }}
                             title="Dosya Yükle"
-                            role="button"
                             aria-label={isUploading ? 'Yükleniyor' : 'Dosya Yükle'}
                         >
                             {isUploading ? <LoaderCircle size={22} aria-hidden="true" style={{ animation: 'spin 1s linear infinite' }} /> : <CirclePlus size={22} aria-hidden="true" />}
-                        </span>
+                        </button>
                     )}
                     <input
                         className="chat-input"
@@ -1057,13 +1074,14 @@ const ChatArea = ({
 
                     {/* Emoji Picker Button */}
                     <div ref={emojiPickerRef} style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                        <span
+                        <button
+                            type="button"
                             onClick={() => setShowEmojiPicker(p => !p)}
                             title="Emoji"
-                            role="button"
                             aria-label="Emoji"
                             aria-expanded={showEmojiPicker}
                             style={{
+                                background: 'none', border: 'none', padding: 0, font: 'inherit',
                                 cursor: 'pointer',
                                 marginLeft: '8px',
                                 color: showEmojiPicker ? colors.text : colors.textSecondary,
@@ -1073,7 +1091,7 @@ const ChatArea = ({
                             }}
                             onMouseEnter={e => { e.currentTarget.style.color = colors.text; }}
                             onMouseLeave={e => { e.currentTarget.style.color = showEmojiPicker ? colors.text : colors.textSecondary; }}
-                        ><Smile size={22} aria-hidden="true" /></span>
+                        ><Smile size={22} aria-hidden="true" /></button>
 
                         {showEmojiPicker && (
                             <div style={{
@@ -1172,7 +1190,7 @@ const ChatArea = ({
                             {editHistoryModal.edits.map((edit, idx) => (
                                 <div key={idx} style={{ marginBottom: '12px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(0,0,0,0.2)', border: `1px solid ${colors?.border || 'rgba(255,255,255,0.05)'}`, position: 'relative' }}>
                                     <div style={{ fontSize: '10px', color: colors?.textMuted || '#666', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <span style={{ background: idx === 0 ? '#5865F2' : 'rgba(255,255,255,0.08)', color: idx === 0 ? '#fff' : (colors?.textMuted || '#aaa'), padding: '1px 7px', borderRadius: '10px', fontWeight: 600, fontSize: '10px' }}>
+                                        <span style={{ background: idx === 0 ? '#7B61FF' : 'rgba(255,255,255,0.08)', color: idx === 0 ? '#fff' : (colors?.textMuted || '#aaa'), padding: '1px 7px', borderRadius: '10px', fontWeight: 600, fontSize: '10px' }}>
                                             {idx === 0 ? 'Orijinal' : `Düzenleme ${idx}`}
                                         </span>
                                         <span>{formatFull(edit.edited_at)}</span>
@@ -1200,6 +1218,23 @@ const ChatArea = ({
                     onEditProfile={onEditProfile}
                     onClose={() => setSelectedUserForProfile(null)}
                 />
+            )}
+
+            {/* Image viewer: opens inside the app (window.open used to replace the app with the image) */}
+            {lightbox && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={lightbox.name}
+                    className="sz-lightbox"
+                    onClick={() => setLightbox(null)}
+                >
+                    <img src={lightbox.url} alt={lightbox.name} onClick={e => e.stopPropagation()} />
+                    <div className="sz-lightbox-bar" onClick={e => e.stopPropagation()}>
+                        <a href={lightbox.url} target="_blank" rel="noreferrer">Tarayıcıda aç</a>
+                        <button type="button" onClick={() => setLightbox(null)} aria-label="Kapat"><X size={20} aria-hidden="true" /></button>
+                    </div>
+                </div>
             )}
         </div>
     );

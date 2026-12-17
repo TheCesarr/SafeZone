@@ -11,6 +11,59 @@ import datetime
 
 router = APIRouter(prefix="/server", tags=["server"])
 
+_ESCALATION_MSG = "Sahip olmadığın yetkileri içeren bir rolü veremez veya düzenleyemezsin."
+
+
+def _beyond_my_perms(actor_id: int, server_id: str, role_perms) -> bool:
+    """
+    True if role_perms contains a bit the acting user doesn't have. Stops someone
+    with only "Manage Roles" from creating/assigning an Administrator role to
+    themselves. Owners, SysAdmins and Administrators have every bit, so they pass.
+    """
+    try:
+        wanted = int(role_perms or 0)
+    except (TypeError, ValueError):
+        return True
+    return bool(wanted & ~get_user_permissions(actor_id, server_id))
+
+
+def _moderation_target(c, actor_id: int, server_id: str, data: dict, verb: str):
+    """
+    Resolve and validate the member a kick/ban is aimed at. The web client sends
+    target_user_id (the old code read user_id, so every kick/ban hit "None").
+    Returns (target_id, error_message).
+    """
+    raw = data.get('target_user_id', data.get('user_id'))
+    try:
+        target_id = int(raw)
+    except (TypeError, ValueError):
+        return None, "Kullanıcı bulunamadı."
+    if target_id == actor_id:
+        return None, f"Kendini {verb}."
+    c.execute("SELECT owner_id FROM servers WHERE id = ?", (server_id,))
+    srv = c.fetchone()
+    if not srv:
+        return None, "Sunucu bulunamadı."
+    if srv['owner_id'] == target_id:
+        return None, f"Sunucu sahibini {verb}."
+    c.execute("SELECT 1 FROM members WHERE server_id = ? AND user_id = ?", (server_id, target_id))
+    if not c.fetchone():
+        return None, "Kullanıcı bu sunucuda değil."
+    # Someone with permissions you don't have (e.g. an Administrator) is out of your reach
+    if _beyond_my_perms(actor_id, server_id, get_user_permissions(target_id, server_id)):
+        return None, "Senden daha yetkili birine bunu yapamazsın."
+    return target_id, None
+
+
+def _user_label(c, user_id) -> str:
+    """'Display Name (@username)' for audit log details."""
+    c.execute("SELECT username, display_name FROM users WHERE id = ?", (user_id,))
+    row = c.fetchone()
+    if not row:
+        return str(user_id)
+    return f"{row['display_name'] or row['username']} (@{row['username']})"
+
+
 @router.post("/create")
 async def create_server(data: ServerCreate):
     try:
@@ -139,6 +192,7 @@ async def join_server(data: ServerJoin):
         
         conn.commit()
         conn.close()
+        await broadcast_lobby_update()  # owner/members see the newcomer right away
         return {"status": "success", "server_id": server['id'], "server_name": "Joined"}
         
     except Exception as e:
@@ -252,6 +306,10 @@ async def create_role(server_id: str, data: RoleCreate):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok! (Rolleri Yönet)"}
             
+        if _beyond_my_perms(user['id'], server_id, data.permissions):
+            conn.close()
+            return {"status": "error", "message": _ESCALATION_MSG}
+
         # Get next position (highest position + 1)
         c.execute("SELECT MAX(position) as max_pos FROM roles WHERE server_id = ?", (server_id,))
         row = c.fetchone()
@@ -275,6 +333,7 @@ async def create_role(server_id: str, data: RoleCreate):
         }
         
         conn.close()
+        create_audit_log(server_id, user['id'], "ROLE_CREATE", "ROLE", str(new_role_id), data.name)
         return {"status": "success", "role": new_role}
     except Exception as e:
         return safe_error(e)
@@ -323,12 +382,14 @@ async def leave_server(data: dict):
                  
                  conn.commit()
                  conn.close()
+                 await broadcast_lobby_update()
                  return {"status":"success", "message": "Server deleted (no other members)."}
 
         # Delete the user from members (applies to both regular members and old owner who transferred)
         c.execute("DELETE FROM members WHERE server_id = ? AND user_id = ?", (server_id, user['id']))
         conn.commit()
         conn.close()
+        await enforce_room_access(server_id)  # out of its rooms, everyone's lists refresh
         return {"status":"success"}
     except Exception as e:
         return safe_error(e, "leave_server")
@@ -351,6 +412,9 @@ async def delete_server(data: dict):
         if not srv or srv['owner_id'] != user['id']:
             conn.close(); return {"status":"error", "message":"Yetkisiz işlem"}
             
+        c.execute("SELECT id FROM channels WHERE server_id = ?", (server_id,))
+        doomed_channels = [row['id'] for row in c.fetchall()]
+
         # Cascade delete (Manual for now as FKs might not cascade automatically depending on sqlite config)
         c.execute("DELETE FROM channel_messages WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", (server_id,))
         c.execute("DELETE FROM notification_settings WHERE (target_type = 'server' AND target_id = ?) OR (target_type = 'channel' AND target_id IN (SELECT id FROM channels WHERE server_id = ?))", (server_id, server_id))
@@ -362,6 +426,8 @@ async def delete_server(data: dict):
         
         conn.commit()
         conn.close()
+        # Empty its rooms; members drop the server from their rail
+        await enforce_room_access(server_id, deleted_channel_ids=doomed_channels)
         return {"status":"success"}
     except Exception as e:
         return safe_error(e, "delete_server")
@@ -390,10 +456,14 @@ async def assign_role(server_id: str, role_id: int, data: dict):
             return {"status": "error", "message": "Yetkiniz yok! (Rolleri Yönet)"}
         
         # Verify role exists in this server
-        c.execute("SELECT id FROM roles WHERE id = ? AND server_id = ?", (role_id, server_id))
-        if not c.fetchone():
+        c.execute("SELECT id, name, permissions FROM roles WHERE id = ? AND server_id = ?", (role_id, server_id))
+        role = c.fetchone()
+        if not role:
             conn.close()
             return {"status": "error", "message": "Rol bulunamadı"}
+        if _beyond_my_perms(user['id'], server_id, role['permissions']):
+            conn.close()
+            return {"status": "error", "message": _ESCALATION_MSG}
         
         # Verify target user is a member
         c.execute("SELECT 1 FROM members WHERE server_id = ? AND user_id = ?", (server_id, target_user_id))
@@ -407,6 +477,7 @@ async def assign_role(server_id: str, role_id: int, data: dict):
         conn.commit()
         conn.close()
         
+        create_audit_log(server_id, user['id'], "ROLE_ASSIGN", "USER", str(target_user_id), role['name'])
         await broadcast_lobby_update()  # the new role may unlock channels: refresh everyone's list
         return {"status": "success", "message": "Rol atandı."}
     except Exception as e:
@@ -432,11 +503,21 @@ async def unassign_role(server_id: str, role_id: int, data: dict):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok! (Rolleri Yönet)"}
         
+        c.execute("SELECT name, permissions FROM roles WHERE id = ? AND server_id = ?", (role_id, server_id))
+        role = c.fetchone()
+        if not role:
+            conn.close()
+            return {"status": "error", "message": "Rol bulunamadı"}
+        if _beyond_my_perms(user['id'], server_id, role['permissions']):
+            conn.close()
+            return {"status": "error", "message": _ESCALATION_MSG}
+
         c.execute("DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND server_id = ?",
                   (target_user_id, role_id, server_id))
         conn.commit()
         conn.close()
         
+        create_audit_log(server_id, user['id'], "ROLE_UNASSIGN", "USER", str(target_user_id), role['name'])
         await enforce_room_access(server_id)  # they may have lost access to a locked channel
         return {"status": "success", "message": "Rol kaldırıldı."}
     except Exception as e:
@@ -469,15 +550,22 @@ async def update_role(server_id: str, role_id: int, data: dict):
             return {"status": "error", "message": "Rol bulunamadı"}
         
         # Update fields
-        new_name = data.get('name', role['name'])
+        new_name = (str(data.get('name', role['name']) or '').strip() or role['name'])[:32]
         new_color = data.get('color', role['color'])
         new_position = data.get('position', role['position'])
         new_permissions = data.get('permissions', role['permissions'])
+        # Can't edit a role stronger than yourself, or give it bits you don't have
+        if _beyond_my_perms(user['id'], server_id, role['permissions']) or _beyond_my_perms(user['id'], server_id, new_permissions):
+            conn.close()
+            return {"status": "error", "message": _ESCALATION_MSG}
         
         c.execute("UPDATE roles SET name = ?, color = ?, position = ?, permissions = ? WHERE id = ? AND server_id = ?",
                   (new_name, new_color, new_position, new_permissions, role_id, server_id))
         conn.commit()
         conn.close()
+        create_audit_log(server_id, user['id'], "ROLE_UPDATE", "ROLE", str(role_id), new_name)
+        # Permissions/colour changed: members' access and everyone's member list may change
+        await enforce_room_access(server_id)
         
         return {"status": "success", "role": {
             "id": role_id, "name": new_name, "color": new_color,
@@ -503,6 +591,15 @@ async def delete_role(server_id: str, role_id: int, token: str):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok! (Rolleri Yönet)"}
         
+        c.execute("SELECT name, permissions FROM roles WHERE id = ? AND server_id = ?", (role_id, server_id))
+        role = c.fetchone()
+        if not role:
+            conn.close()
+            return {"status": "error", "message": "Rol bulunamadı"}
+        if _beyond_my_perms(user['id'], server_id, role['permissions']):
+            conn.close()
+            return {"status": "error", "message": _ESCALATION_MSG}
+
         # Remove all user assignments for this role
         c.execute("DELETE FROM user_roles WHERE role_id = ? AND server_id = ?", (role_id, server_id))
         # Delete the role
@@ -510,6 +607,7 @@ async def delete_role(server_id: str, role_id: int, token: str):
         conn.commit()
         conn.close()
         
+        create_audit_log(server_id, user['id'], "ROLE_DELETE", "ROLE", str(role_id), role['name'])
         await enforce_room_access(server_id)  # members of this role may lose locked channels
         return {"status": "success", "message": "Rol silindi."}
     except Exception as e:
@@ -522,7 +620,6 @@ async def kick_member(server_id: str, data: dict):
     """Kick a member from the server."""
     try:
         token = data.get('token')
-        target_user_id = data.get('user_id')
         
         conn = get_db_connection()
         c = conn.cursor()
@@ -537,13 +634,12 @@ async def kick_member(server_id: str, data: dict):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok! (Üyeleri At)"}
         
-        # Cannot kick the owner
-        c.execute("SELECT owner_id FROM servers WHERE id = ?", (server_id,))
-        srv = c.fetchone()
-        if srv and srv['owner_id'] == target_user_id:
+        target_user_id, err = _moderation_target(c, user['id'], server_id, data, "atamazsın")
+        if err:
             conn.close()
-            return {"status": "error", "message": "Sunucu sahibi atılamaz!"}
+            return {"status": "error", "message": err}
         
+        target_label = _user_label(c, target_user_id)
         # Remove member
         c.execute("DELETE FROM user_roles WHERE user_id = ? AND server_id = ?", (target_user_id, server_id))
         c.execute("DELETE FROM members WHERE server_id = ? AND user_id = ?", (server_id, target_user_id))
@@ -551,7 +647,7 @@ async def kick_member(server_id: str, data: dict):
         conn.close()
         
         log_event("MOD", f"User {target_user_id} kicked from {server_id} by {user['id']}")
-        create_audit_log(server_id, user['id'], "KICK", "USER", str(target_user_id), "Member kicked")
+        create_audit_log(server_id, user['id'], "KICK", "USER", str(target_user_id), target_label)
         await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı sunucudan atıldı."}
     except Exception as e:
@@ -562,8 +658,7 @@ async def ban_member(server_id: str, data: dict):
     """Ban a member from the server."""
     try:
         token = data.get('token')
-        target_user_id = data.get('user_id')
-        reason = data.get('reason', '')
+        reason = str(data.get('reason') or '').strip()[:200]
         
         conn = get_db_connection()
         c = conn.cursor()
@@ -578,13 +673,12 @@ async def ban_member(server_id: str, data: dict):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok! (Üyeleri Yasakla)"}
         
-        # Cannot ban the owner
-        c.execute("SELECT owner_id FROM servers WHERE id = ?", (server_id,))
-        srv = c.fetchone()
-        if srv and srv['owner_id'] == target_user_id:
+        target_user_id, err = _moderation_target(c, user['id'], server_id, data, "yasaklayamazsın")
+        if err:
             conn.close()
-            return {"status": "error", "message": "Sunucu sahibi yasaklanamaz!"}
+            return {"status": "error", "message": err}
         
+        target_label = _user_label(c, target_user_id)
         # Add to bans
         c.execute("INSERT OR IGNORE INTO bans (server_id, user_id, banned_by, reason) VALUES (?, ?, ?, ?)",
                   (server_id, target_user_id, user['id'], reason))
@@ -596,7 +690,7 @@ async def ban_member(server_id: str, data: dict):
         conn.close()
         
         log_event("MOD", f"User {target_user_id} banned from {server_id} by {user['id']} (reason: {reason})")
-        create_audit_log(server_id, user['id'], "BAN", "USER", str(target_user_id), reason or "No reason")
+        create_audit_log(server_id, user['id'], "BAN", "USER", str(target_user_id), f"{target_label}{' · ' + reason if reason else ''}")
         await enforce_room_access(server_id)  # drop them from any open room right away
         return {"status": "success", "message": "Kullanıcı yasaklandı."}
     except Exception as e:
@@ -622,11 +716,12 @@ async def unban_member(server_id: str, data: dict):
             conn.close()
             return {"status": "error", "message": "Yetkiniz yok!"}
         
+        target_label = _user_label(c, target_user_id)
         c.execute("DELETE FROM bans WHERE server_id = ? AND user_id = ?", (server_id, target_user_id))
         conn.commit()
         conn.close()
         
-        create_audit_log(server_id, user['id'], "UNBAN", "USER", str(target_user_id))
+        create_audit_log(server_id, user['id'], "UNBAN", "USER", str(target_user_id), target_label)
         return {"status": "success", "message": "Yasak kaldırıldı."}
     except Exception as e:
         return safe_error(e)
@@ -688,7 +783,7 @@ async def get_audit_log(server_id: str, token: str, limit: int = 50):
             FROM audit_log al
             JOIN users u ON al.user_id = u.id
             WHERE al.server_id = ?
-            ORDER BY al.created_at DESC
+            ORDER BY al.created_at DESC, al.id DESC
             LIMIT ?
         """, (server_id, min(limit, 100)))
         
@@ -727,8 +822,19 @@ async def update_server_settings(server_id: str, data: dict):
             conn.close()
             return {"status": "error", "message": "Server not found"}
         
-        new_name = data.get('name', srv['name'])
-        new_desc = data.get('description', srv['description'] or '')
+        if data.get('remove_icon'):
+            c.execute("UPDATE servers SET icon_url = NULL WHERE id = ?", (server_id,))
+            conn.commit()
+            conn.close()
+            create_audit_log(server_id, user['id'], "SERVER_ICON", "SERVER", server_id, "kaldırıldı")
+            await broadcast_lobby_update()
+            return {"status": "success"}
+
+        new_name = str(data.get('name', srv['name']) or '').strip()[:64]
+        if not new_name:
+            conn.close()
+            return {"status": "error", "message": "Sunucu adı boş olamaz."}
+        new_desc = str(data.get('description', srv['description'] or '') or '')[:500]
         
         c.execute("UPDATE servers SET name = ?, description = ? WHERE id = ?",
                   (new_name, new_desc, server_id))
@@ -736,7 +842,8 @@ async def update_server_settings(server_id: str, data: dict):
         conn.close()
         
         create_audit_log(server_id, user['id'], "SERVER_UPDATE", "SERVER", server_id, 
-                        f"name={new_name}")
+                        f"ad: {new_name}")
+        await broadcast_lobby_update()  # rails/headers update for every member
         return {"status": "success"}
     except Exception as e:
         return safe_error(e)
@@ -780,6 +887,8 @@ async def upload_server_icon(server_id: str, token: str = Form(...), file: Uploa
         conn.commit()
         conn.close()
         
+        create_audit_log(server_id, user['id'], "SERVER_ICON", "SERVER", server_id)
+        await broadcast_lobby_update()
         return {"status": "success", "icon_url": icon_url}
     except Exception as e:
         return {"status": "error", "message": "Dosya yükleme hatası"}

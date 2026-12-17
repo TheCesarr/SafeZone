@@ -1,4 +1,4 @@
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { autoUpdater } = require('electron-updater');
@@ -194,6 +194,24 @@ function createWindow() {
     });
 
     win.setMenuBarVisibility(false);
+
+    // Links and window.open never open a new Electron window or replace the app:
+    // http(s) goes to the system browser, anything else is dropped.
+    const openOutside = (url) => {
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    };
+    win.webContents.setWindowOpenHandler(({ url }) => {
+        openOutside(url);
+        return { action: 'deny' };
+    });
+    win.webContents.on('will-navigate', (event, url) => {
+        // Reloads of the app itself are fine; leaving it is not
+        const sameApp = isPackaged ? url.startsWith('file://') : url.startsWith('http://localhost:5173');
+        if (!sameApp) {
+            event.preventDefault();
+            openOutside(url);
+        }
+    });
 
     win.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
         desktopCapturer.getSources({ types: ['screen', 'window'] }).then((sources) => {

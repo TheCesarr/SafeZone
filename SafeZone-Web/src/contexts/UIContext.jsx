@@ -5,6 +5,8 @@ import { useAuthContext } from './AuthContext';
 import { useKeybinds } from '../hooks/useKeybinds';
 import { getTheme, DEFAULT_PALETTE } from '../utils/themes';
 
+const AUDIO_KEY = 'safezone_audio';
+
 const UIContext = createContext(null);
 
 export const UIProvider = ({ children }) => {
@@ -71,13 +73,22 @@ export const UIProvider = ({ children }) => {
     // Audio Devices
     const [inputDevices, setInputDevices] = useState([]);
     const [outputDevices, setOutputDevices] = useState([]);
-    const [selectedInputId, setSelectedInputId] = useState('default');
-    const [selectedOutputId, setSelectedOutputId] = useState('default');
+    // Device choice and audio processing are kept per device (they used to reset on every start)
+    const savedAudio = useState(() => {
+        try { return JSON.parse(localStorage.getItem(AUDIO_KEY)) || {}; } catch { return {}; }
+    })[0];
+    const [selectedInputId, setSelectedInputId] = useState(savedAudio.inputId || 'default');
+    const [selectedOutputId, setSelectedOutputId] = useState(savedAudio.outputId || 'default');
     const [audioSettings, setAudioSettings] = useState({
-        noiseSuppression: true,
-        echoCancellation: true,
-        autoGainControl: true,
+        noiseSuppression: savedAudio.noiseSuppression ?? true,
+        echoCancellation: savedAudio.echoCancellation ?? true,
+        autoGainControl: savedAudio.autoGainControl ?? true,
     });
+    useEffect(() => {
+        try {
+            localStorage.setItem(AUDIO_KEY, JSON.stringify({ ...audioSettings, inputId: selectedInputId, outputId: selectedOutputId }));
+        } catch { /* storage full or blocked: keep working with the in-memory values */ }
+    }, [audioSettings, selectedInputId, selectedOutputId]);
 
     useEffect(() => {
         const getDevices = async () => {
@@ -87,18 +98,19 @@ export const UIProvider = ({ children }) => {
                 const outputs = devices.filter(d => d.kind === 'audiooutput');
                 setInputDevices(inputs);
                 setOutputDevices(outputs);
-                if (selectedInputId === 'default' && inputs.length > 0 && !inputs.find(d => d.deviceId === 'default')) {
-                    setSelectedInputId(inputs[0].deviceId);
-                }
-                if (selectedOutputId === 'default' && outputs.length > 0 && !outputs.find(d => d.deviceId === 'default')) {
-                    setSelectedOutputId(outputs[0].deviceId);
-                }
+                // A saved device that is no longer there falls back to the default (or the first one)
+                const pick = (list) => (cur) => {
+                    if (list.length === 0 || list.some(d => d.deviceId === cur)) return cur;
+                    return list.some(d => d.deviceId === 'default') ? 'default' : list[0].deviceId;
+                };
+                setSelectedInputId(pick(inputs));
+                setSelectedOutputId(pick(outputs));
             } catch (e) { console.error('Device enumeration error:', e); }
         };
         getDevices();
         navigator.mediaDevices.addEventListener('devicechange', getDevices);
         return () => navigator.mediaDevices.removeEventListener('devicechange', getDevices);
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    }, []);
 
     const value = {
         // Toast

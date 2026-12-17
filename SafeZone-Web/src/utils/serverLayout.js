@@ -1,12 +1,13 @@
 // Server rail layout: the user's own order of servers, with folders.
 //
 // Saved form (server-side, /user/server-layout):
-//   ["<server id>", { id: "f-…", name: "Oyun", color: "#5865f2", servers: ["<id>", …] }, …]
+//   ["<server id>", { id: "f-…", name: "Oyun", color: "#7b61ff", servers: ["<id>", …] }, …]
 // Working form (entries):
 //   [{ type: 'server', id }, { type: 'folder', id, name, color, servers: [id, …] }, …]
 
-export const FOLDER_COLORS = ['#5865f2', '#7b61ff', '#eb459e', '#ed4245', '#f0b232', '#23a55a', '#1abc9c', '#3498db', '#607d8b'];
-export const FOLDER_COLOR_NAMES = ['Mavi-mor', 'Mor', 'Pembe', 'Kırmızı', 'Sarı', 'Yeşil', 'Turkuaz', 'Mavi', 'Gri'];
+// First entry is the default: SafeZone violet
+export const FOLDER_COLORS = ['#7b61ff', '#4f6bed', '#eb459e', '#ed4245', '#f0b232', '#23a55a', '#1abc9c', '#3498db', '#607d8b'];
+export const FOLDER_COLOR_NAMES = ['SafeZone moru', 'Çivit', 'Pembe', 'Kırmızı', 'Sarı', 'Yeşil', 'Turkuaz', 'Mavi', 'Gri'];
 
 // "Test Sunucusu" -> "TS", "safezone" -> "SA"
 export const serverInitials = (name = '') => {

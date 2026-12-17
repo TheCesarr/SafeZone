@@ -13,7 +13,7 @@ import {
 const MAX_DISPLAY_NAME = 32;            // same limit as the server
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const COLOR_PRESETS = ['#5865f2', '#7b61ff', '#eb459e', '#ed4245', '#f0b232', '#23a55a', '#1abc9c', '#3498db', '#607d8b'];
+const COLOR_PRESETS = ['#7b61ff', '#4f6bed', '#eb459e', '#ed4245', '#f0b232', '#23a55a', '#1abc9c', '#3498db', '#607d8b'];
 
 const NAV = [
     {
@@ -88,7 +88,7 @@ const SettingsPanelInner = ({
 
     // ── Profile draft ────────────────────────────────────
     const savedName = user.display_name || user.username || '';
-    const savedColor = (user.avatar_color || '#5865f2').toLowerCase();
+    const savedColor = (user.avatar_color || '#7b61ff').toLowerCase();
     const [editDisplayName, setEditDisplayName] = useState(savedName);
     const [editAvatarColor, setEditAvatarColor] = useState(savedColor);
     const [saving, setSaving] = useState(false);
@@ -249,6 +249,31 @@ const SettingsPanelInner = ({
         }
     };
 
+    const handleRemoveAvatar = async () => {
+        if (uploading) return;
+        setUploading(true);
+        try {
+            const res = await fetch(getUrl('/user/profile/update'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: authState.token, remove_avatar: true })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                setAvatarPreview(null);
+                onProfileUpdate?.({ avatar_url: null });
+                toast.success('Avatar kaldırıldı.');
+            } else {
+                toast.error(data.message || 'Avatar kaldırılamadı.');
+            }
+        } catch (e) {
+            console.error(e);
+            toast.error('Avatar kaldırılamadı.');
+        } finally {
+            setUploading(false);
+        }
+    };
+
     const handleSaveProfile = async () => {
         if (nameError || saving) return;
         setSaving(true);
@@ -347,6 +372,11 @@ const SettingsPanelInner = ({
                                     <button type="button" className="sz-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
                                         <Camera size={16} aria-hidden="true" /> {uploading ? 'Yükleniyor…' : 'Avatarı Değiştir'}
                                     </button>
+                                    {avatarSrc && (
+                                        <button type="button" className="sz-btn" onClick={handleRemoveAvatar} disabled={uploading} style={{ marginLeft: 8 }}>
+                                            Kaldır
+                                        </button>
+                                    )}
                                     <input type="file" ref={fileInputRef} onChange={handleAvatarUpload} hidden accept={AVATAR_TYPES.join(',')} />
                                 </Section>
 

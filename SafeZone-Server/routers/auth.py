@@ -133,7 +133,11 @@ async def login(user: UserLogin, request: Request):
             "display_name": db_user['display_name'], 
             "discriminator": db_user['discriminator'],
             "email": db_user['email'],
-            "is_sysadmin": bool(db_user['is_sysadmin'])
+            "is_sysadmin": bool(db_user['is_sysadmin']),
+            "avatar_url": db_user['avatar_url'],
+            "avatar_color": db_user['avatar_color'] or '#5865F2',
+            "preferred_status": db_user['preferred_status'] or 'online',
+            "custom_status": db_user['custom_status'],
         }
     except Exception as e:
         import traceback
@@ -150,7 +154,7 @@ async def verify_token(data: dict):
             
         conn = get_db_connection()
         c = conn.cursor()
-        c.execute("SELECT id, username, display_name, discriminator, email, is_sysadmin, avatar_url, avatar_color, status FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
+        c.execute("SELECT id, username, display_name, discriminator, email, is_sysadmin, avatar_url, avatar_color, status, preferred_status, custom_status FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
         user = c.fetchone()
         conn.close()
         
@@ -168,7 +172,10 @@ async def verify_token(data: dict):
                 "avatar_color": user['avatar_color'] or '#5865F2',
                 # Separate key: a second "status" used to overwrite "success" with the
                 # presence value, so the client rejected every stored session on restart.
-                "user_status": user['status'] or 'online'
+                "user_status": user['status'] or 'online',
+                # The status the user picked (online/idle/dnd/invisible) and their custom text
+                "preferred_status": user['preferred_status'] or 'online',
+                "custom_status": user['custom_status'],
             }
         else:
             return {"status": "error", "message": "Invalid token"}

@@ -18,7 +18,7 @@ const ChannelSettingsModal = ({ channel, roles = [], colors, onClose, onRename, 
 
     const text = colors?.text || '#fff';
     const muted = colors?.textMuted || '#b9bbbe';
-    const accent = colors?.accent || '#5865F2';
+    const accent = colors?.accent || '#7B61FF';
     const fieldBg = colors?.background || 'rgba(0,0,0,0.25)';
     const border = colors?.border || 'rgba(255,255,255,0.12)';
 

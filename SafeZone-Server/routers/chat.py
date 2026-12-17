@@ -878,6 +878,28 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
 
 # --- WebSockets ---
 
+def _log_voice(room_id: str, room_name: str, username: str, action: str):
+    """
+    Append a join/leave row to voice_logs. Skipped when the channel no longer exists
+    (deleted while people were inside). The connection is always closed: a failed
+    INSERT used to leave its transaction open and lock the database for seconds.
+    """
+    vconn = None
+    try:
+        vconn = get_db_connection()
+        vconn.execute(
+            "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) "
+            "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM channels WHERE id = ?)",
+            (room_id, room_name, username, action, room_id)
+        )
+        vconn.commit()
+    except Exception as ve:
+        log_event("WARN", f"Voice log {action} failed: {ve}")
+    finally:
+        if vconn is not None:
+            vconn.close()
+
+
 async def _reject(websocket: WebSocket, code: int):
     """
     Close with an application code the client can read. Closing before accept()
@@ -1076,17 +1098,7 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
     
     log_event("CONNECT", f"{user_id} --> {room.name}")
 
-    # -- Voice Log: JOIN --
-    try:
-        vconn = get_db_connection()
-        vconn.execute(
-            "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) VALUES (?, ?, ?, ?)",
-            (room_id, room.name, user_id, 'join')
-        )
-        vconn.commit()
-        vconn.close()
-    except Exception as ve:
-        log_event("WARN", f"Voice log join failed: {ve}")
+    _log_voice(room_id, room.name, user_id, 'join')
     
     await broadcast_room_update()
     await broadcast_user_list(room_id)
@@ -1195,17 +1207,7 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
         
         log_event("DISCONNECT", f"{user_id} <-- {room.name}")
 
-        # -- Voice Log: LEAVE --
-        try:
-            vconn = get_db_connection()
-            vconn.execute(
-                "INSERT INTO voice_logs (channel_id, channel_name, user_id, action) VALUES (?, ?, ?, ?)",
-                (room_id, room.name, user_id, 'leave')
-            )
-            vconn.commit()
-            vconn.close()
-        except Exception as ve:
-            log_event("WARN", f"Voice log leave failed: {ve}")
+        _log_voice(room_id, room.name, user_id, 'leave')
 
         await broadcast_room_update()
         await broadcast_user_list(room_id)

@@ -42,7 +42,7 @@ const CategorySection = ({ label, channels, colors, unreadChannels, renderChanne
             </div>
             {/* Channels */}
             {/* Reaches 8px further left so the unread pill at the sidebar edge isn't clipped */}
-            <div style={{
+            <div inert={collapsed} style={{ /* inert: collapsed channels can't be tabbed to */
                 overflow: 'hidden',
                 margin: '0 0 0 -8px',
                 padding: '0 0 0 8px',

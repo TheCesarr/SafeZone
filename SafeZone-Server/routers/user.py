@@ -54,6 +54,10 @@ async def update_profile(data: dict):
             
         if new_color:
             c.execute("UPDATE users SET avatar_color = ? WHERE id = ?", (new_color.lower(), user['id']))
+
+        # Back to the coloured initials (there was no way to drop an uploaded picture)
+        if data.get('remove_avatar') is True:
+            c.execute("UPDATE users SET avatar_url = NULL WHERE id = ?", (user['id'],))
             
         conn.commit()
         
@@ -70,7 +74,7 @@ async def update_profile(data: dict):
             "user": {
                 "username": updated_user['username'],
                 "display_name": updated_user['display_name'],
-                "avatar_color": updated_user['avatar_color'] or '#5865F2',
+                "avatar_color": updated_user['avatar_color'] or '#7b61ff',
                 "avatar_url": updated_user['avatar_url']
             }
         }
@@ -230,11 +234,12 @@ async def upload_avatar(token: str = Form(...), file: UploadFile = File(...)):
     except Exception as e:
         return safe_error(e)
 
+from typing import Optional
 from pydantic import BaseModel
 class StatusUpdateParam(BaseModel):
     token: str
     preferred_status: str
-    custom_status: str = None
+    custom_status: Optional[str] = None  # null = no custom status (str-only rejected it with 422)
 
 @router.put("/status")
 async def update_status(data: StatusUpdateParam):
@@ -251,8 +256,11 @@ async def update_status(data: StatusUpdateParam):
             conn.close()
             return {"status": "error", "message": "Geçersiz token"}
             
-        c.execute("UPDATE users SET preferred_status = ?, custom_status = ? WHERE id = ?",
-                 (data.preferred_status, data.custom_status, user['id']))
+        custom = (data.custom_status or '').strip()[:128] or None
+        # Invisible: show offline right away (the lobby socket does the same)
+        live_status = 'offline' if data.preferred_status == 'invisible' else data.preferred_status
+        c.execute("UPDATE users SET preferred_status = ?, custom_status = ?, status = ? WHERE id = ?",
+                 (data.preferred_status, custom, live_status, user['id']))
         conn.commit()
         conn.close()
         

@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from models import ChannelCreate, ChannelRename, ChannelDelete, ChannelPermissions
 from database import get_db_connection
 from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_CHANNELS, safe_error
-from state import broadcast_lobby_update, broadcast_room_update, enforce_room_access
+from state import broadcast_lobby_update, enforce_room_access
 import uuid
 import sqlite3
 
@@ -36,6 +36,7 @@ async def create_channel(data: ChannelCreate):
         conn.close()
         
         log_event("CHANNEL", f"Channel created: {data.channel_name} ({channel_id}) in server {data.server_id}")
+        create_audit_log(data.server_id, user['id'], "CHANNEL_CREATE", "CHANNEL", channel_id, data.channel_name)
         
         # Broadcast lobby update to all server members
         await broadcast_lobby_update()
@@ -82,7 +83,8 @@ async def rename_channel(data: ChannelRename):
         conn.commit()
         conn.close()
         
-        await broadcast_room_update()
+        create_audit_log(channel['server_id'], user['id'], "CHANNEL_RENAME", "CHANNEL", data.channel_id, new_name)
+        await broadcast_lobby_update()  # name/topic change reaches every member's list
         return {"status": "success"}
     except Exception as e:
         return safe_error(e)
@@ -97,7 +99,7 @@ async def delete_channel(data: ChannelDelete):
         user = c.fetchone()
         if not user: conn.close(); return {"status":"error", "message":"Invalid token"}
         
-        c.execute("SELECT server_id FROM channels WHERE id = ?", (data.channel_id,))
+        c.execute("SELECT server_id, name FROM channels WHERE id = ?", (data.channel_id,))
         channel = c.fetchone()
         if not channel: conn.close(); return {"status":"error", "message":"Channel not found"}
         
@@ -110,7 +112,9 @@ async def delete_channel(data: ChannelDelete):
         conn.commit()
         conn.close()
         
-        await broadcast_lobby_update()
+        create_audit_log(channel['server_id'], user['id'], "CHANNEL_DELETE", "CHANNEL", data.channel_id, channel['name'])
+        # Empty its text/voice room, then refresh everyone's lists
+        await enforce_room_access(channel['server_id'], deleted_channel_ids=[data.channel_id])
         return {"status":"success"}
     except Exception as e:
         return safe_error(e, "delete_channel")

@@ -193,7 +193,14 @@ async def _do_broadcast():
         await lobby.send(username, message)  # drops sockets that fail
 
 async def broadcast_lobby_update():
-    """Broadcast server list update to all lobby users."""
+    """
+    Servers / channels / categories / roles changed: tell every online client to
+    reload its server list (the event carries no data, each client fetches only
+    what it may see), then refresh room occupancy.
+    """
+    message = json.dumps({"type": "servers_changed"})
+    for username in lobby.online_usernames():
+        await lobby.send(username, message)
     await broadcast_room_update()
 
 
@@ -223,7 +230,7 @@ async def broadcast_user_list(room_id: str):
             pass
 
 
-async def enforce_room_access(server_id: str):
+async def enforce_room_access(server_id: str, deleted_channel_ids=None):
     """
     Disconnect everyone in this server's open text/voice rooms who no longer has
     access (channel got locked, role removed/deleted, kicked or banned).
@@ -236,6 +243,9 @@ async def enforce_room_access(server_id: str):
     c = conn.cursor()
     c.execute("SELECT id FROM channels WHERE server_id = ?", (server_id,))
     channel_ids = {row['id'] for row in c.fetchall()}
+    # Deleted channels are no longer in the table: their rooms get emptied too
+    # (check_channel_access fails for a channel that doesn't exist)
+    channel_ids |= set(deleted_channel_ids or ())
 
     for room_id in list(rooms.keys()):
         if room_id not in channel_ids:
@@ -258,7 +268,7 @@ async def enforce_room_access(server_id: str):
         if removed:
             await broadcast_user_list(room_id)
     conn.close()
-    await broadcast_room_update()
+    await broadcast_lobby_update()  # visible channels may have changed (lock, role, kick, ban)
 
 
 _MENTION_RE = None

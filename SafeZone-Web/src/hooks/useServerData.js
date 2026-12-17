@@ -45,6 +45,11 @@ export const useServerData = (authState) => {
                             toast.info('Bu kanala artık erişimin yok.');
                             setSelectedChannel(updated.channels.find(c => c.type === 'text') || null);
                         }
+                    } else {
+                        // Server deleted, or we were kicked / banned: back to home
+                        toast.info(`${current.name} sunucusuna artık erişimin yok.`);
+                        setSelectedServer(null);
+                        setSelectedChannel(null);
                     }
                 }
                 return data.servers;
@@ -166,7 +171,13 @@ export const useServerData = (authState) => {
             });
             const data = await res.json();
             if (data.status === 'success') {
-                setSelectedServer(null);
+                // Only leave the view if it was the open server; clear the ref now so the
+                // refresh below (or a servers_changed event) doesn't warn about it
+                if (selectedServerRef.current?.id === serverId) {
+                    selectedServerRef.current = null;
+                    setSelectedServer(null);
+                    setSelectedChannel(null);
+                }
                 await fetchServers();
                 return true;
             } else {
@@ -186,7 +197,13 @@ export const useServerData = (authState) => {
             });
             const data = await res.json();
             if (data.status === 'success') {
-                setSelectedServer(null);
+                // Only leave the view if it was the open server; clear the ref now so the
+                // refresh below (or a servers_changed event) doesn't warn about it
+                if (selectedServerRef.current?.id === serverId) {
+                    selectedServerRef.current = null;
+                    setSelectedServer(null);
+                    setSelectedChannel(null);
+                }
                 await fetchServers();
                 return true;
             } else {
@@ -216,7 +233,10 @@ export const useServerData = (authState) => {
     };
 
     const banMember = async (targetUsername) => {
-        if (!selectedServer || !window.confirm(`"${targetUsername}" kullanıcısını yasaklamak istediğine emin misin?`)) return;
+        if (!selectedServer) return;
+        // Cancel = don't ban; empty = ban without a reason
+        const reason = window.prompt(`"${targetUsername}" sunucudan yasaklanacak ve davet koduyla geri dönemeyecek.\nSebep (isteğe bağlı):`, '');
+        if (reason === null) return;
         try {
             const member = serverMembers.find(m => m.username === targetUsername);
             if (!member) return;
@@ -224,7 +244,7 @@ export const useServerData = (authState) => {
             const res = await fetch(getUrl(`/server/${selectedServer.id}/ban`), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token: authState.token, target_user_id: memberId, reason: "Admin Action" })
+                body: JSON.stringify({ token: authState.token, target_user_id: memberId, reason: reason.trim() })
             });
             const data = await res.json();
             if (data.status === 'success') {
@@ -310,7 +330,7 @@ export const useServerData = (authState) => {
     }
 
     const handleDeleteChannel = async (channelId) => {
-        if (!window.confirm("Bu odayı silmek istediğine emin misin?")) return false;
+        if (!window.confirm("Bu kanalı silmek istediğine emin misin? Mesajları da silinir.")) return false;
         try {
             const res = await fetch(getUrl('/channel/delete'), {
                 method: 'POST',
