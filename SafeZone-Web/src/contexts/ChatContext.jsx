@@ -18,9 +18,10 @@ export const ChatProvider = ({ children }) => {
     const notifications = useNotificationContext();
     const selectedServerRef = useRef(null);
     selectedServerRef.current = selectedServer;
+    const selectedChannelRef = useRef(null); // the open channel (name needed for notifications)
+    selectedChannelRef.current = selectedChannel;
 
     const uuid = useRef(localStorage.getItem('safezone_uuid') || uuidv4());
-    const selectedChannelRef = useRef(null);
 
     const chat = useChat(
         authState,
@@ -44,13 +45,9 @@ export const ChatProvider = ({ children }) => {
         }
     );
 
-    // Keep selectedChannelRef in sync
-    if (selectedChannel) selectedChannelRef.current = selectedChannel;
-
     const value = {
         ...chat,
         uuid,
-        selectedChannelRef,
     };
 
     return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;

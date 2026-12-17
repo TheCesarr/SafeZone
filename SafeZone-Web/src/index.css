@@ -2508,6 +2508,7 @@ textarea:focus {
 .sz-vc-btn.is-active:hover { background: var(--sz-accent-hover); }
 .sz-vc-btn.is-danger { background: var(--sz-error); color: #fff; }
 .sz-vc-btn.is-danger:hover { background: color-mix(in srgb, var(--sz-error) 85%, #000); }
+.sz-vc-btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
 
 /* Per-user menu */
 .sz-vc-menu {

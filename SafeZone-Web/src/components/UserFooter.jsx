@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { getUrl } from '../utils/api';
-import { PERMISSIONS, hasPermission } from '../utils/permissions';
 import { AudioWaveform, Check, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Signal, SignalHigh, SignalLow, SignalMedium } from 'lucide-react';
 
 const ICON = { size: 20, 'aria-hidden': true };
@@ -8,6 +7,7 @@ const UserFooter = ({
     authState,
     activeVoiceChannel,
     selectedServer,
+    canSpeak,
     isMuted,
     isDeafened,
     isNoiseCancelled,
@@ -21,7 +21,6 @@ const UserFooter = ({
     stopScreenShare,
     onStatusChange,
     colors,
-    myPermissions, // Incoming server permissions
     onOpenVoiceChannel = null // opens the connected voice channel (same server only)
 }) => {
     const [showStatusMenu, setShowStatusMenu] = useState(false);
@@ -87,9 +86,8 @@ const UserFooter = ({
         padding: 0,
     });
 
-    // Permission Checks
-    const canSpeak = myPermissions !== undefined ? hasPermission(myPermissions, PERMISSIONS.SPEAK) : true;
-
+    // Permission Checks are now handled by the canSpeak prop passed from useWebRTC
+    
 
     return (
         <div style={{ padding: '0 8px', backgroundColor: bgColor, position: 'relative', flexShrink: 0 }}>

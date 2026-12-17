@@ -56,6 +56,7 @@ const VoiceRoom = ({
     myUsername,
     isMuted = false,
     isDeafened = false,
+    canSpeak = true,             // false: listener (no SPEAK permission), mic stays off
     onToggleMute,
     onToggleDeafen,
     onScreenShare,
@@ -312,7 +313,7 @@ const VoiceRoom = ({
 
             {/* Control bar */}
             <div className="sz-vc-bar" role="toolbar" aria-label="Ses kontrolleri">
-                <ControlButton label={isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat'} off={isMuted} onClick={onToggleMute}>
+                <ControlButton label={!canSpeak ? 'Konuşma iznin yok' : (isMuted ? 'Mikrofonu Aç' : 'Mikrofonu Kapat')} off={isMuted} disabled={!canSpeak} onClick={onToggleMute}>
                     {isMuted ? <MicOff size={22} aria-hidden="true" /> : <Mic size={22} aria-hidden="true" />}
                 </ControlButton>
                 <ControlButton label={isDeafened ? 'Sesi Aç' : 'Sesi Kapat'} off={isDeafened} onClick={onToggleDeafen}>

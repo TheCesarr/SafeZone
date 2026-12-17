@@ -1,5 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
-import { getUrl, STUN_SERVERS, fetchIceServers } from '../utils/api';
+import { getUrl, getWsTicket, STUN_SERVERS, fetchIceServers } from '../utils/api';
 import { getUserVolume } from '../utils/userVolumes';
 import SoundManager from '../utils/SoundManager';
 import toast from '../utils/toast';
@@ -26,6 +26,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     const animationFrameRef = useRef(null);
 
     // State
+    const [canSpeak, setCanSpeak] = useState(true);
     const [isMuted, setIsMuted] = useState(false);
     const [isDeafened, setIsDeafened] = useState(false);
     const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -188,7 +189,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     });
 
     // --- MAIN CONNECTION LOGIC ---
-    const connectToRoom = async (channel) => {
+    const connectToRoom = async (channel, hasSpeakPermission = true) => {
         if (connectingRef.current === channel.id) return;
         if (activeVoiceChannel?.id === channel.id && roomWs.current?.readyState === WebSocket.OPEN) return;
 
@@ -207,13 +208,15 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         }
 
         if (channel.type === 'voice') {
-            await startVoiceMedia(channel);
+            await startVoiceMedia(channel, hasSpeakPermission);
         }
 
         if (connectingRef.current !== channel.id) return;
 
         const userId = authState.user?.username || uuid.current;
-        const wsUrl = getUrl(`/ws/room/${channel.id}/${userId}?token=${encodeURIComponent(authState.token)}`, 'ws');
+        // Get short-lived ticket instead of sending persistent token in URL
+        const ticket = await getWsTicket(authState.token);
+        const wsUrl = getUrl(`/ws/room/${channel.id}/${userId}?token=${encodeURIComponent(ticket)}`, 'ws');
         roomWs.current = new WebSocket(wsUrl);
 
         setVoiceStates({});
@@ -225,40 +228,60 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         roomWs.current.onmessage = handleVoiceMessage;
     }
 
-    const startVoiceMedia = async (channel) => {
+    const startVoiceMedia = async (channel, hasSpeakPermission) => {
         try {
             // Get TURN credentials before any peer connection is created
             if (authState.token) iceConfigRef.current = await fetchIceServers(authState.token);
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    deviceId: selectedInputId && selectedInputId !== 'default' ? { exact: selectedInputId } : undefined,
-                    echoCancellation: audioSettings?.echoCancellation ?? true,
-                    noiseSuppression: audioSettings?.noiseSuppression ?? true,
-                    autoGainControl: audioSettings?.autoGainControl ?? true
-                },
-                video: false // Initial connection is AUDIO ONLY. Video/Screen added later.
-            })
+
+            // No SPEAK permission: join as a listener (no mic, shown as muted)
+            setCanSpeak(hasSpeakPermission);
+            let mutedNow = isMuted;
+            if (!hasSpeakPermission) {
+                mutedNow = true;
+                setIsMuted(true);
+                micStateRef.current = { ...micStateRef.current, isMuted: true };
+                myStateRef.current = { ...myStateRef.current, isMuted: true }; // onopen announces this
+            }
+
+            let stream;
+            if (hasSpeakPermission) {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        deviceId: selectedInputId && selectedInputId !== 'default' ? { exact: selectedInputId } : undefined,
+                        echoCancellation: audioSettings?.echoCancellation ?? true,
+                        noiseSuppression: audioSettings?.noiseSuppression ?? true,
+                        autoGainControl: audioSettings?.autoGainControl ?? true
+                    },
+                    video: false // Initial connection is AUDIO ONLY. Video/Screen added later.
+                });
+            } else {
+                stream = new MediaStream(); // listeners send nothing
+            }
+
             localStream.current = stream;
             setActiveVoiceChannel(channel);
 
-            applyMic(isMuted, isDeafened);
+            if (hasSpeakPermission) {
+                applyMic(mutedNow, isDeafened);
 
-            if (isNoiseCancelled) {
-                try {
-                    const ns = new NoiseSuppression();
-                    const processed = await ns.init(stream);
-                    if (processed && processed !== stream) {
-                        noiseSuppressionRef.current = ns;
-                        processedStreamRef.current = processed;
-                        console.log('[useWebRTC] RNNoise noise suppression active');
+                if (isNoiseCancelled) {
+                    try {
+                        const ns = new NoiseSuppression();
+                        const processed = await ns.init(stream);
+                        if (processed && processed !== stream) {
+                            noiseSuppressionRef.current = ns;
+                            processedStreamRef.current = processed;
+                            console.log('[useWebRTC] RNNoise noise suppression active');
+                        }
+                    } catch (e) {
+                        console.error('[useWebRTC] Failed to init noise suppression:', e);
                     }
-                } catch (e) {
-                    console.error('[useWebRTC] Failed to init noise suppression:', e);
                 }
+
+                setupVoiceActivityDetection(stream);
             }
 
             SoundManager.playJoin();
-            setupVoiceActivityDetection(stream);
         } catch (e) {
             toast.error("Mikrofon izni gerekli.");
             console.error(e);
@@ -332,10 +355,12 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         if (authState.token) fetchIceServers(authState.token).then(cfg => { iceConfigRef.current = cfg; });
 
         // Add Local MIC
-        if (localStream.current) {
-            const audioStream = processedStreamRef.current || localStream.current;
-            audioStream.getAudioTracks().forEach(track => pc.addTrack(track, audioStream));
-        }
+        const audioStream = localStream.current ? (processedStreamRef.current || localStream.current) : null;
+        const micTracks = audioStream ? audioStream.getAudioTracks() : [];
+        micTracks.forEach(track => pc.addTrack(track, audioStream));
+        // Listener without a mic: still ask for audio, otherwise an offer from us has
+        // no audio section and we would hear nobody
+        if (!micTracks.length) pc.addTransceiver('audio', { direction: 'recvonly' });
 
         // Add Local SCREEN (if already sharing when new user joins)
         if (screenStreamRef.current) {
@@ -635,7 +660,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
 
     // --- CONTROLS ---
     const toggleMute = () => {
-        if (isDeafened) return;
+        if (!canSpeak || isDeafened) return;
         const newMuted = !isMuted;
         setIsMuted(newMuted);
         SoundManager.playMute(newMuted);
@@ -899,6 +924,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         connectedUsers,
         speakingUsers,
         voiceStates,
+        canSpeak,
         isMuted,
         isDeafened,
         isScreenSharing,

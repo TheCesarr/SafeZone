@@ -1,7 +1,7 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Query
 from database import get_db_connection, DB_NAME
 from utils import log_event, check_permission, create_audit_log, PERM_MANAGE_MESSAGES, PERM_VIEW_CHANNELS, PERM_SEND_MESSAGES, PERM_ATTACH_FILES, PERM_MENTION_EVERYONE, check_channel_membership, check_channel_access, check_server_membership, validate_upload, ALLOWED_CHAT_EXTS, safe_error, get_session, touch_session
-from state import lobby, rooms, VoiceRoom, broadcast_room_update, broadcast_user_list, notify_channel_message
+from state import lobby, rooms, VoiceRoom, broadcast_room_update, broadcast_user_list, notify_channel_message, cache_user_status, update_cached_status, remove_cached_user
 import sqlite3
 import json
 import uuid
@@ -325,10 +325,7 @@ async def remove_reaction(message_id: int, token: str, emoji: str):
     except Exception as e:
         return safe_error(e)
 
-@router.get("/channel/{channel_id}/messages")
-async def get_channel_messages_redirect(channel_id: str, token: str, before: int = None, limit: int = 100):
-    """Alias — same as above"""
-    pass  # Already defined above
+# (Duplicate /channel/{channel_id}/messages route removed — already defined above at line 56)
 
 @router.post("/chat/upload")
 async def chat_upload(token: str = Form(...), file: UploadFile = File(...)):
@@ -542,6 +539,29 @@ async def link_preview(data: dict):
     if not url: return {"status": "error"}
     
     try:
+        # --- SSRF Protection: Block private/internal IPs and non-HTTP schemes ---
+        from urllib.parse import urlparse
+        import ipaddress
+        import socket
+
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https'):
+            return {"status": "error", "message": "Only HTTP(S) URLs are allowed."}
+        
+        hostname = parsed.hostname
+        if not hostname:
+            return {"status": "error", "message": "Invalid URL"}
+
+        # Resolve hostname to IP and check if it's a private/reserved address
+        try:
+            resolved_ip = socket.getaddrinfo(hostname, None, socket.AF_INET)[0][4][0]
+            ip_obj = ipaddress.ip_address(resolved_ip)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved or ip_obj.is_link_local:
+                return {"status": "error", "message": "Access to internal addresses is not allowed."}
+        except (socket.gaierror, ValueError):
+            return {"status": "error", "message": "Could not resolve hostname."}
+        # --- End SSRF Protection ---
+
         # Simple regex-based scraper (No external deps)
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (compatible; SafeZone/1.0)'})
         with urllib.request.urlopen(req, timeout=5) as response:
@@ -549,7 +569,7 @@ async def link_preview(data: dict):
             if 'text/html' not in content_type:
                 return {"status": "error", "message": "Not HTML"}
                 
-            html = response.read().decode('utf-8', errors='ignore')
+            html = response.read(512_000).decode('utf-8', errors='ignore')  # Max 512KB
             
             title_match = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
             title = title_match.group(1).strip() if title_match else url
@@ -858,28 +878,69 @@ async def search_messages(channel_id: str, token: str, q: str, limit: int = 25):
 
 # --- WebSockets ---
 
+async def _reject(websocket: WebSocket, code: int):
+    """
+    Close with an application code the client can read. Closing before accept()
+    turns into a bare HTTP 403 and the browser only sees 1006, so it can't tell
+    "session ended" (stop, log out) from "network blip" (reconnect).
+    """
+    try:
+        await websocket.accept()
+        await websocket.close(code=code)
+    except Exception:
+        pass
+
+
+def _ws_authenticate(token: str, user_id: str):
+    """
+    Who is opening this socket: a single-use WS ticket (preferred; the session token
+    then never appears in a URL) or, for older clients, the session token itself.
+    Returns (user row with id/username, session id) when it matches the claimed
+    user_id, otherwise None.
+    """
+    from routers.auth import validate_ws_ticket
+    if not token:
+        return None
+    hit = validate_ws_ticket(token)
+    if hit:
+        username, session_id = hit
+    else:
+        session = get_session(token)
+        if not session:
+            return None
+        touch_session(token)  # app start / reconnect keeps the session alive
+        session_id = session['id']
+        username = None
+    conn = get_db_connection()
+    try:
+        if username is None:
+            row = conn.execute("SELECT id, username FROM users WHERE id = ?", (session['user_id'],)).fetchone()
+        else:
+            row = conn.execute("SELECT id, username FROM users WHERE username = ?", (username,)).fetchone()
+    finally:
+        conn.close()
+    if not row or row['username'] != user_id:
+        return None
+    return row, session_id
+
+
 @router.websocket("/ws/lobby/{user_id}")
 async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(default=None)):
-    # --- AUTH: Validate token before accepting ---
-    session = get_session(token)
-    conn = get_db_connection()
-    c = conn.cursor()
-    c.execute("SELECT username FROM users WHERE id = ?", (session['user_id'] if session else -1,))
-    db_user = c.fetchone()
-    conn.close()
-    if not db_user or db_user['username'] != user_id:
-        await websocket.close(code=4001)  # Unauthorized
+    # --- AUTH: WS ticket (or session token) before accepting ---
+    auth = _ws_authenticate(token, user_id)
+    if not auth:
+        await _reject(websocket, 4001)  # Unauthorized: client stops reconnecting
         log_event("SECURITY", f"WS Lobby rejected: claimed user_id={user_id}")
         return
     # Auth passed — accept connection
     await websocket.accept()
-    touch_session(token)  # app start / reconnect keeps the session alive
+    _db_user, session_id = auth
 
     # One socket per device: a second device no longer kicks the first one out
-    lobby.add(user_id, websocket, session['id'])
+    lobby.add(user_id, websocket, session_id)
     log_event("LOBBY", f"Lobby connection: {user_id}. Online users: {len(lobby.online_usernames())}")
 
-    # APPLY PREFERRED STATUS INSTEAD OF FORCE ONLINE
+    # APPLY PREFERRED STATUS + POPULATE CACHE
     try:
         conn = get_db_connection()
         c = conn.cursor()
@@ -895,6 +956,8 @@ async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(
             c.execute("UPDATE users SET status = ? WHERE username = ?", (new_status, user_id))
             conn.commit()
         conn.close()
+        # Populate in-memory cache from DB (one-time per connect)
+        cache_user_status(user_id)
     except Exception as e:
         log_event("ERROR", f"Status update error: {e}")
     
@@ -916,16 +979,17 @@ async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(
                     new_status = msg.get('status')
                     if new_status in ['online', 'idle', 'dnd', 'invisible']:
                         target_status = 'offline' if new_status == 'invisible' else new_status
-                        # Update BOTH status and preferred_status to persist their choice
+                        # Update DB
                         conn = get_db_connection()
                         c = conn.cursor()
                         c.execute("UPDATE users SET status = ?, preferred_status = ? WHERE username = ?", 
                                  (target_status, new_status, user_id))
-                        # Also clear custom status if they switch back to 'online' (optional ux choice, but let's keep it simple for now and just update status)
                         conn.commit()
                         conn.close()
+                        # Update in-memory cache (no DB query on next broadcast)
+                        update_cached_status(user_id, target_status, new_status)
                         
-                        # Broadcast update
+                        # Broadcast update (debounced)
                         await broadcast_room_update()
                         
             except Exception as e:
@@ -942,27 +1006,24 @@ async def lobby_endpoint(websocket: WebSocket, user_id: str, token: str = Query(
             conn.commit()
             conn.close()
         except: pass
+        remove_cached_user(user_id)
 
         await broadcast_room_update()
 
 
 @router.websocket("/ws/room/{room_id}/{user_id}")
 async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token: str = Query(default=None)):
-    # --- AUTH: Validate token before accepting ---
-    conn = get_db_connection()
-    c = conn.cursor()
-    session = get_session(token)
-    c.execute("SELECT id, username FROM users WHERE id = ?", (session['user_id'] if session else -1,))
-    db_user = c.fetchone()
-    conn.close()
-    if not db_user or db_user['username'] != user_id:
-        await websocket.close(code=4001)  # Unauthorized
+    # --- AUTH: WS ticket (or session token) before accepting ---
+    auth = _ws_authenticate(token, user_id)
+    if not auth:
+        await _reject(websocket, 4001)  # Unauthorized
         log_event("SECURITY", f"WS Room rejected: claimed user_id={user_id}")
         return
+    db_user, session_id = auth
     # Must be a member of the channel's server and, for locked channels, hold an allowed role.
     # (Previously any logged-in user who knew a channel id could read/join it.)
     if not check_channel_access(db_user['id'], room_id):
-        await websocket.close(code=4003)  # Forbidden
+        await _reject(websocket, 4003)  # Forbidden
         log_event("SECURITY", f"WS Room rejected: {user_id} has no access to channel {room_id}")
         return
     # Auth passed — accept connection
@@ -1004,7 +1065,7 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
     conn_info = {
         'ws': websocket, 
         'user_id': user_id,
-        'sid': session['id'],  # lets a revoked session be disconnected
+        'sid': session_id,  # lets a revoked session be disconnected
         'is_muted': False,
         'is_deafened': False,
         'is_screen_sharing': False,
@@ -1116,113 +1177,17 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
             data_str = await websocket.receive_text()
             data = json.loads(data_str)
             
-            # HANDLE CHAT (NEW)
-            if data.get("type") == "chat":
-                 # --- SAVE TO DB ---
-                conn = get_db_connection()
-                c = conn.cursor()
-                # Use the authenticated user_id from the token check at connection start
-                c.execute("SELECT id, username FROM users WHERE username = ?", (user_id,))
-                user_row = c.fetchone()
-                if user_row:
-                    c.execute("SELECT server_id FROM channels WHERE id = ?", (room_id,))
-                    chan = c.fetchone()
-                    if chan and not check_permission(user_row['id'], chan['server_id'], PERM_SEND_MESSAGES):
-                        conn.close()
-                        await websocket.send_text(json.dumps({"type": "error", "message": "Mesaj göndermek için yetkiniz yok."}))
-                        continue
-                    
-                    if data.get('attachment_url'):
-                        if chan and not check_permission(user_row['id'], chan['server_id'], PERM_ATTACH_FILES):
-                            conn.close()
-                            continue
-                        
-                    c.execute('''INSERT INTO channel_messages 
-                                (channel_id, sender_id, content, attachment_url, attachment_type, attachment_name, reply_to_id) 
-                                VALUES (?, ?, ?, ?, ?, ?, ?)''', 
-                              (room_id, user_row['id'], data.get('text', ""), 
-                               data.get('attachment_url'), data.get('attachment_type'), data.get('attachment_name'),
-                               data.get('reply_to_id')))
-                    msg_id = c.lastrowid
-                    conn.commit()
+            msg_type = data.get("type")
 
-                    # @everyone / @here only count when the sender has the permission
-                    msg_text = data.get('text', "") or ""
-                    mention_everyone = bool(chan) and bool(re.search(r'@(everyone|here)\b', msg_text)) and \
-                        check_permission(user_row['id'], chan['server_id'], PERM_MENTION_EVERYONE)
-                    
-                    # Construct full message object for UI
-                    full_msg = {
-                        "type": "chat",
-                        "id": msg_id,
-                        "sender": user_row['username'],
-                        "text": data.get('text', ""),
-                        "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
-                        "attachment_url": data.get('attachment_url'),
-                        "attachment_type": data.get('attachment_type'),
-                        "attachment_name": data.get('attachment_name'),
-                        "reply_to_id": data.get('reply_to_id'),
-                        "reactions": {},
-                        "is_pinned": False,
-                        "mention_everyone": mention_everyone
-                    }
-                    
-                    # Try to fetch reply_to context if it exists
-                    if data.get('reply_to_id'):
-                        c.execute('''
-                            SELECT cm.id, cm.content, u.username as sender
-                            FROM channel_messages cm
-                            JOIN users u ON cm.sender_id = u.id
-                            WHERE cm.id = ?
-                        ''', (data.get('reply_to_id'),))
-                        reply_row = c.fetchone()
-                        if reply_row:
-                            full_msg["reply_to"] = {
-                                "id": reply_row['id'], 
-                                "sender": reply_row['sender'], 
-                                "text": reply_row['content'][:100]
-                            }
-                            
-                conn.close()
-                # ------------------
-                # Broadcast the full hydrated message
-                if user_row:
-                    await broadcast(room, json.dumps(full_msg))
-                    # Tell members who are not in this channel (unread badges, @mentions).
-                    # Background task so the sender is not slowed down.
-                    present = {conn_info['user_id'] for conn_info in room.active_connections}
-                    asyncio.create_task(notify_channel_message(
-                        room_id, msg_id, user_row['username'], full_msg['text'],
-                        bool(full_msg.get('attachment_url')),
-                        (full_msg.get('reply_to') or {}).get('sender'), full_msg['mention_everyone'], present))
-                else:
-                    await broadcast(room, json.dumps(data)) # Fallback
-                continue
-
-            # HANDLE TYPING
-            if data.get("type") == "typing":
-                await broadcast(room, json.dumps(data))
-                continue
-
-            # HANDLE USER STATE UPDATES
-            if data.get("type") == "user_state":
-                conn_info['is_muted'] = data.get("is_muted", False)
-                conn_info['is_deafened'] = data.get("is_deafened", False)
-                conn_info['is_screen_sharing'] = data.get("is_screen_sharing", False)
-                conn_info['is_camera_on'] = bool(data.get("is_camera_on", False))
-                cam_id = data.get("camera_stream_id")
-                conn_info['camera_stream_id'] = cam_id if isinstance(cam_id, str) and 0 < len(cam_id) <= 100 else None
-                # Broadcast new state to everyone in room
-                await broadcast_user_list(room_id)
-                continue 
-            
-            # Broadcast other messages (ICE, Offer, Answer, Chat) to peers
-            for conn in room.active_connections:
-                if conn['ws'] != websocket:
-                    try:
-                        await conn['ws'].send_text(data_str)
-                    except:
-                        pass
+            if msg_type == "chat":
+                await _handle_chat_message(data, user_id, room_id, room, websocket)
+            elif msg_type == "typing":
+                await _handle_typing(data, room)
+            elif msg_type == "user_state":
+                await _handle_user_state(data, conn_info, room_id)
+            else:
+                # WebRTC signaling (ICE, Offer, Answer) — relay to peers
+                await _relay_to_peers(data_str, room, websocket)
             
     except WebSocketDisconnect:
         if conn_info in room.active_connections:
@@ -1244,3 +1209,113 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
 
         await broadcast_room_update()
         await broadcast_user_list(room_id)
+
+
+# ── Room Sub-Handlers ────────────────────────────────────────────────────────
+
+async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, websocket):
+    """Save a chat message to DB and broadcast it to the room."""
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, username FROM users WHERE username = ?", (user_id,))
+    user_row = c.fetchone()
+    full_msg = None
+
+    if user_row:
+        c.execute("SELECT server_id FROM channels WHERE id = ?", (room_id,))
+        chan = c.fetchone()
+        if chan and not check_permission(user_row['id'], chan['server_id'], PERM_SEND_MESSAGES):
+            conn.close()
+            await websocket.send_text(json.dumps({"type": "error", "message": "Mesaj göndermek için yetkiniz yok."}))
+            return
+
+        if data.get('attachment_url'):
+            if chan and not check_permission(user_row['id'], chan['server_id'], PERM_ATTACH_FILES):
+                conn.close()
+                return
+
+        c.execute('''INSERT INTO channel_messages 
+                    (channel_id, sender_id, content, attachment_url, attachment_type, attachment_name, reply_to_id) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?)''', 
+                  (room_id, user_row['id'], data.get('text', ""), 
+                   data.get('attachment_url'), data.get('attachment_type'), data.get('attachment_name'),
+                   data.get('reply_to_id')))
+        msg_id = c.lastrowid
+        conn.commit()
+
+        # @everyone / @here only count when the sender has the permission
+        msg_text = data.get('text', "") or ""
+        mention_everyone = bool(chan) and bool(re.search(r'@(everyone|here)\b', msg_text)) and \
+            check_permission(user_row['id'], chan['server_id'], PERM_MENTION_EVERYONE)
+
+        full_msg = {
+            "type": "chat",
+            "id": msg_id,
+            "sender": user_row['username'],
+            "text": data.get('text', ""),
+            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+            "attachment_url": data.get('attachment_url'),
+            "attachment_type": data.get('attachment_type'),
+            "attachment_name": data.get('attachment_name'),
+            "reply_to_id": data.get('reply_to_id'),
+            "reactions": {},
+            "is_pinned": False,
+            "mention_everyone": mention_everyone
+        }
+
+        # Fetch reply_to context
+        if data.get('reply_to_id'):
+            c.execute('''
+                SELECT cm.id, cm.content, u.username as sender
+                FROM channel_messages cm
+                JOIN users u ON cm.sender_id = u.id
+                WHERE cm.id = ?
+            ''', (data.get('reply_to_id'),))
+            reply_row = c.fetchone()
+            if reply_row:
+                full_msg["reply_to"] = {
+                    "id": reply_row['id'], 
+                    "sender": reply_row['sender'], 
+                    "text": reply_row['content'][:100]
+                }
+
+    conn.close()
+
+    # Nothing is relayed for a sender we couldn't resolve (never re-broadcast raw input as chat)
+    if not full_msg:
+        return
+    await broadcast(room, json.dumps(full_msg))
+    # Tell members who are not in this channel (unread badges, @mentions).
+    # Background task so the sender is not slowed down.
+    present = {conn_info['user_id'] for conn_info in room.active_connections}
+    asyncio.create_task(notify_channel_message(
+        room_id, msg_id, user_row['username'], full_msg['text'],
+        bool(full_msg.get('attachment_url')),
+        (full_msg.get('reply_to') or {}).get('sender'), full_msg['mention_everyone'], present))
+
+
+async def _handle_typing(data: dict, room):
+    """Broadcast a typing indicator to the room."""
+    await broadcast(room, json.dumps(data))
+
+
+async def _handle_user_state(data: dict, conn_info: dict, room_id: str):
+    """Update mute/deafen/screen-share/camera state and notify room."""
+    conn_info['is_muted'] = data.get("is_muted", False)
+    conn_info['is_deafened'] = data.get("is_deafened", False)
+    conn_info['is_screen_sharing'] = data.get("is_screen_sharing", False)
+    conn_info['is_camera_on'] = bool(data.get("is_camera_on", False))
+    cam_id = data.get("camera_stream_id")  # lets peers tell camera video from screen share
+    conn_info['camera_stream_id'] = cam_id if isinstance(cam_id, str) and 0 < len(cam_id) <= 100 else None
+    await broadcast_user_list(room_id)
+
+
+async def _relay_to_peers(data_str: str, room, sender_ws):
+    """Relay WebRTC signaling messages (ICE, Offer, Answer) to peers."""
+    for conn in room.active_connections:
+        if conn['ws'] != sender_ws:
+            try:
+                await conn['ws'].send_text(data_str)
+            except Exception:
+                pass
+

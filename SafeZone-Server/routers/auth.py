@@ -69,8 +69,11 @@ async def register(user: UserRegister, request: Request):
         hashed_pw_str = hashed_pw_bytes.decode('utf-8')
         
         try:
+            # Hash the recovery PIN before storing (an empty PIN stays empty: no reset possible)
+            pin = str(user.recovery_pin or '').strip()
+            hashed_pin = bcrypt.hashpw(pin.encode('utf-8'), bcrypt.gensalt()).decode('utf-8') if pin else None
             c.execute("INSERT INTO users (username, discriminator, email, password_hash, display_name, recovery_pin) VALUES (?, ?, ?, ?, ?, ?)",
-                      (user.username, discriminator, user.email, hashed_pw_str, user.display_name, user.recovery_pin))
+                      (user.username, discriminator, user.email, hashed_pw_str, user.display_name, hashed_pin))
             new_user_id = c.lastrowid
             token = create_session(c, new_user_id, request.headers.get("user-agent"), client_ip)
             conn.commit()
@@ -199,8 +202,17 @@ async def reset_password(data: UserReset, request: Request):
             conn.close()
             return {"status": "error", "message": _RESET_FAIL_MSG}
             
-        # Check PIN
-        if not user['recovery_pin'] or not secrets.compare_digest(str(user['recovery_pin']), str(data.recovery_pin)):
+        # Check PIN: bcrypt for PINs set since hashing was added, constant-time
+        # comparison for older plaintext ones
+        stored_pin = str(user['recovery_pin'] or '')
+        if stored_pin.startswith('$2'):
+            try:
+                pin_ok = bcrypt.checkpw(str(data.recovery_pin).encode('utf-8'), stored_pin.encode('utf-8'))
+            except ValueError:
+                pin_ok = False
+        else:
+            pin_ok = bool(stored_pin) and secrets.compare_digest(stored_pin, str(data.recovery_pin))
+        if not pin_ok:
             conn.close()
             return {"status": "error", "message": _RESET_FAIL_MSG}
             
@@ -459,6 +471,7 @@ async def delete_account(data: DeleteAccount, request: Request):
             "DELETE FROM notification_settings WHERE user_id = ?",
             "DELETE FROM read_states WHERE user_id = ?",
             "DELETE FROM server_layouts WHERE user_id = ?",
+            "DELETE FROM block_list WHERE blocker_id = ? OR blocked_id = ?",
             "DELETE FROM sessions WHERE user_id = ?",
         ):
             c.execute(sql, (uid,) * sql.count("?"))
@@ -483,3 +496,70 @@ async def delete_account(data: DeleteAccount, request: Request):
         return {"status": "success"}
     except Exception as e:
         return safe_error(e, "delete_account")
+
+
+# ── WebSocket Ticket System ──────────────────────────────────────────────────
+# Instead of sending the session token in WebSocket URLs (they show up in proxy
+# logs, dev tools and server logs), the client first trades it for a short-lived,
+# single-use ticket over HTTPS and puts the ticket in the WS URL.
+#   - 30 second TTL, single use, 32 random bytes
+#   - carries the session id, so logging that device out still closes its sockets
+# WS endpoints still accept the session token itself (older clients).
+
+import time as _time
+
+# In-memory ticket store: { ticket: {"username", "session_id", "expires"} }
+_ws_tickets: dict[str, dict] = {}
+_ticket_cleanup_counter = 0
+WS_TICKET_TTL = 30
+
+
+@router.post("/ws-ticket")
+async def get_ws_ticket(data: TokenOnly):
+    """Exchange a session token for a short-lived WebSocket ticket."""
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        session, user = _current(c, data.token)
+        conn.close()
+        if not user:
+            return {"status": "error", "message": "Invalid token"}
+        touch_session(data.token)
+
+        ticket = secrets.token_urlsafe(32)
+        _ws_tickets[ticket] = {
+            "username": user["username"],
+            "session_id": session["id"],
+            "expires": _time.monotonic() + WS_TICKET_TTL,
+        }
+
+        # Periodic cleanup of expired tickets
+        global _ticket_cleanup_counter
+        _ticket_cleanup_counter += 1
+        if _ticket_cleanup_counter >= 50:
+            _ticket_cleanup_counter = 0
+            now = _time.monotonic()
+            for k in [k for k, v in _ws_tickets.items() if v["expires"] < now]:
+                del _ws_tickets[k]
+
+        return {"status": "success", "ticket": ticket}
+    except Exception as e:
+        return safe_error(e, "ws_ticket")
+
+
+def validate_ws_ticket(ticket: str):
+    """
+    Consume a WS ticket. Returns (username, session_id) if it is valid, unexpired
+    and its session is still active; otherwise None. Single use.
+    """
+    entry = _ws_tickets.pop(ticket, None) if ticket else None
+    if not entry or _time.monotonic() > entry["expires"]:
+        return None
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT 1 FROM active_sessions WHERE id = ?", (entry["session_id"],)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None  # logged out in the meantime
+    return entry["username"], entry["session_id"]

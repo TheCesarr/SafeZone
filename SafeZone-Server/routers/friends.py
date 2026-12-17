@@ -360,13 +360,24 @@ async def send_dm(dm: DMSend):
         if not receiver:
             conn.close()
             return {"status": "error", "message": "Kullanıcı bulunamadı"}
+
+        # 3. Block check: reject if either party has blocked the other
+        c.execute("""
+            SELECT 1 FROM block_list
+            WHERE (blocker_id = ? AND blocked_id = ?)
+               OR (blocker_id = ? AND blocked_id = ?)
+        """, (sender['id'], receiver['id'], receiver['id'], sender['id']))
+        if c.fetchone():
+            conn.close()
+            return {"status": "error", "message": "Bu kullanıcıya mesaj gönderemezsiniz."}
             
-        # 3. Save message
+        # 4. Save message
         c.execute("INSERT INTO messages (sender_id, receiver_id, content) VALUES (?, ?, ?)", 
                   (sender['id'], receiver['id'], dm.content))
         message_id = c.lastrowid
         conn.commit()
         conn.close()
+
         
         # 4. Real-time push via Lobby WebSocket
         await lobby.send(dm.receiver_username, json.dumps({
@@ -467,8 +478,24 @@ async def edit_dm(data: dict):
         c.execute("UPDATE messages SET content = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ?",
                   (new_content, message_id))
         conn.commit()
+
+        # Get receiver username to broadcast
+        c.execute('''
+            SELECT u.username FROM messages m
+            JOIN users u ON m.receiver_id = u.id
+            WHERE m.id = ?
+        ''', (message_id,))
+        receiver_row = c.fetchone()
         conn.close()
-        
+
+        # Broadcast dm_edited to receiver if online
+        if receiver_row:
+            await lobby.send(receiver_row['username'], json.dumps({
+                    "type": "dm_edited",
+                    "message_id": message_id,
+                    "new_content": new_content
+                }))
+
         return {"status": "success"}
     except Exception as e:
         return safe_error(e)
@@ -494,11 +521,55 @@ async def delete_dm(data: dict):
         if not msg or msg['sender_id'] != user['id']:
             conn.close()
             return {"status": "error", "message": "Unauthorized"}
-        
+
+        # Receiver first: once the row is gone it can't be joined any more
+        c.execute('''
+            SELECT u.username FROM messages m
+            JOIN users u ON m.receiver_id = u.id
+            WHERE m.id = ?
+        ''', (message_id,))
+        receiver_row = c.fetchone()
+
         c.execute("DELETE FROM messages WHERE id = ?", (message_id,))
         conn.commit()
         conn.close()
-        
+
+        # Broadcast dm_deleted to receiver if online
+        if receiver_row:
+            await lobby.send(receiver_row['username'], json.dumps({
+                    "type": "dm_deleted",
+                    "message_id": message_id
+                }))
+
+        return {"status": "success"}
+    except Exception as e:
+        return safe_error(e)
+
+@router.post("/dm/typing")
+async def dm_typing(data: dict):
+    """Broadcast a typing indicator to the receiver via Lobby WS."""
+    try:
+        token = data.get('token')
+        receiver_username = data.get('receiver_username')
+
+        if not token or not receiver_username:
+            return {"status": "error", "message": "Missing fields"}
+
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute("SELECT username FROM users WHERE id = (SELECT user_id FROM active_sessions WHERE token_hash = sz_hash(?))", (token,))
+        user = c.fetchone()
+        conn.close()
+
+        if not user:
+            return {"status": "error", "message": "Invalid token"}
+
+        # Broadcast to receiver if online
+        await lobby.send(receiver_username, json.dumps({
+                    "type": "dm_typing",
+                    "sender": user['username']
+                }))
+
         return {"status": "success"}
     except Exception as e:
         return safe_error(e)

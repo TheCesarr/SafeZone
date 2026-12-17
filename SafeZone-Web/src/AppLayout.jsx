@@ -121,10 +121,16 @@ const AppLayout = () => {
     // --- Channel selection effect ---
     useEffect(() => {
         if (serverData.selectedChannel) {
-            chat.selectedChannelRef.current = serverData.selectedChannel;
+            // Note: currentChannelId is set inside connectToChannel/fetchChannelMessages (single source of truth)
             unread.markChannelRead(serverData.selectedChannel.id);
             if (serverData.selectedChannel.type === 'voice') {
-                webrtc.connectToRoom(serverData.selectedChannel);
+                const userPerms = serverData.selectedServer?.my_permissions || 0;
+                const isOwner = serverData.selectedServer?.owner_id === authState.user?.id;
+                const isAdmin = (userPerms & 8) === 8;
+                const canSpeakPerm = (userPerms & 2048) === 2048;
+                const hasSpeak = isOwner || isAdmin || canSpeakPerm;
+                
+                webrtc.connectToRoom(serverData.selectedChannel, hasSpeak);
             } else {
                 chat.connectToChannel(serverData.selectedChannel);
                 chat.fetchChannelMessages(serverData.selectedChannel.id);
@@ -343,6 +349,7 @@ const AppLayout = () => {
                 stopScreenShare={webrtc.stopScreenShare}
                 isScreenSharing={webrtc.isScreenSharing}
                 isCameraOn={webrtc.isCameraOn}
+                canSpeak={webrtc.canSpeak}
                 handleServerSettings={() => setShowServerSettings(true)}
                 serverMenuOpen={!!contextMenu?.fromHeader && contextMenu?.serverId === serverData.selectedServer?.id}
                 onCreateChannel={(type) => { setNewChannelType(type); setShowChannelCreateModal(true); }}
@@ -410,8 +417,8 @@ const AppLayout = () => {
                                 setInputText={chat.setInputText}
                                 onSendMessage={chat.sendChatMessage}
                                 onSendDM={() => { lobby.sendDM(chat.inputText); chat.setInputText(''); }}
-                                handleTyping={lobby.selectedDM ? undefined : chat.handleTyping}
-                                typingUsers={lobby.selectedDM ? new Set() : chat.typingUsers}
+                                handleTyping={lobby.selectedDM ? lobby.sendDMTyping : chat.handleTyping}
+                                typingUsers={lobby.selectedDM ? (lobby.dmTypingUser ? new Set([lobby.dmTypingUser]) : new Set()) : chat.typingUsers}
                                 attachment={chat.attachment}
                                 setAttachment={chat.setAttachment}
                                 isUploading={chat.isUploading}
@@ -427,9 +434,9 @@ const AppLayout = () => {
                                 handleDeleteMessage={lobby.selectedDM ? lobby.deleteDM : chat.handleDeleteMessage}
                                 onlineMembers={serverData.serverMembers || []}
                                 serverMembers={serverData.serverMembers || []}
-                                loadMoreMessages={chat.loadMoreMessages}
-                                hasMore={chat.hasMore}
-                                isLoadingMore={chat.isLoadingMore}
+                                loadMoreMessages={lobby.selectedDM ? lobby.loadMoreDMs : chat.loadMoreMessages}
+                                hasMore={lobby.selectedDM ? lobby.dmHasMore : chat.hasMore}
+                                isLoadingMore={lobby.selectedDM ? lobby.dmIsLoadingMore : chat.isLoadingMore}
                                 replyingTo={chat.replyingTo}
                                 setReplyingTo={chat.setReplyingTo}
                                 activeEmojiPickerId={chat.activeEmojiPickerId}
@@ -494,6 +501,7 @@ const AppLayout = () => {
                             myUsername={authState.user?.username}
                             isMuted={webrtc.isMuted}
                             isDeafened={webrtc.isDeafened}
+                            canSpeak={webrtc.canSpeak}
                             onToggleMute={webrtc.toggleMute}
                             onToggleDeafen={webrtc.toggleDeafen}
                             onScreenShare={webrtc.startScreenShare}

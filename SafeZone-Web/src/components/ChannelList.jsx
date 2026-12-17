@@ -76,6 +76,7 @@ const ChannelList = ({
     voiceStates,
     // UserFooter props
     authState,
+    canSpeak,
     isMuted,
     isDeafened,
     isNoiseCancelled,
@@ -306,6 +307,7 @@ const ChannelList = ({
                 activeVoiceChannel={activeVoiceChannel}
                 selectedServer={selectedServer}
                 isMuted={isMuted}
+                canSpeak={canSpeak}
                 isDeafened={isDeafened}
                 isNoiseCancelled={isNoiseCancelled}
                 isScreenSharing={isScreenSharing}

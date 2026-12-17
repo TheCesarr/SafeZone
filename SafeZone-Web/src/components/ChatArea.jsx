@@ -352,7 +352,9 @@ const ChatArea = ({
     }, [currentMessages, convKey, reportRead]);
 
     // --- "X yazıyor…" ---
-    const typingNames = Array.from(typingUsers || []).map(u => serverMembers.find(m => m.username === u)?.display_name || u);
+    const typingNames = Array.from(typingUsers || []).map(u =>
+        (selectedDM?.username === u ? selectedDM.display_name : null)
+        || serverMembers.find(m => m.username === u)?.display_name || u);
     const typingText = typingNames.length === 0 ? ''
         : typingNames.length === 1 ? `${typingNames[0]} yazıyor…`
             : typingNames.length === 2 ? `${typingNames[0]} ve ${typingNames[1]} yazıyor…`
@@ -996,7 +998,7 @@ const ChatArea = ({
                                 val = replaceEmojiShortcuts(val);
                             }
                             setInputText(val);
-                            handleTyping?.({ target: { value: val } }); // DMs have no typing indicator
+                            handleTyping?.({ target: { value: val } }); // channel or DM typing indicator
                             // @mention autocomplete detection
                             const lastAt = val.lastIndexOf('@');
                             if (lastAt !== -1 && lastAt === val.length - 1) {

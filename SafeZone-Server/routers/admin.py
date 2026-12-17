@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 from database import get_db_connection
 from utils import get_user_by_token, password_problem, username_problem, safe_error, log_event
-from state import revoke_session_sockets
+from state import revoke_session_sockets, invalidate_cached_user
 import datetime
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -168,6 +168,7 @@ async def update_user(user_id: int, data: AdminUserUpdate, admin = Depends(get_c
         query = f"UPDATE users SET {', '.join(fields)} WHERE id = ?"
         
         c.execute(query, tuple(values))
+        invalidate_cached_user()  # name / display name may have changed
         # A password set by an admin (e.g. recovering a taken-over account) ends
         # every session of that user, so whoever had the old password is logged out.
         revoked = set()

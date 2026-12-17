@@ -3,6 +3,7 @@ import os
 import secrets
 import hashlib
 import bcrypt
+from contextlib import contextmanager
 
 DB_NAME = "safezone.db"
 
@@ -14,6 +15,22 @@ def hash_token(token) -> str:
 
 
 def get_db_connection():
+    """
+    Get a database connection with standard PRAGMA settings.
+    Can be used as a regular call or as a context manager:
+
+        # Traditional (still works):
+        conn = get_db_connection()
+        c = conn.cursor()
+        ...
+        conn.close()
+
+        # Context manager (recommended — auto-close on exception):
+        with get_db_connection() as conn:
+            c = conn.cursor()
+            ...
+            # conn.close() is called automatically
+    """
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     # sz_hash(?) lets SQL look a session up by the raw token the client sent:
@@ -24,6 +41,29 @@ def get_db_connection():
     conn.execute("PRAGMA synchronous=NORMAL;")  # Safe performance boost with WAL
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
+
+
+@contextmanager
+def db_connection():
+    """
+    Context manager version of get_db_connection.
+    Automatically commits on success, rolls back on exception,
+    and always closes the connection.
+
+    Usage:
+        with db_connection() as conn:
+            c = conn.cursor()
+            c.execute(...)
+            conn.commit()
+    """
+    conn = get_db_connection()
+    try:
+        yield conn
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -333,6 +373,29 @@ MIGRATIONS = [
     # ADD NEW MIGRATIONS BELOW THIS LINE
     # Format: (version_number, "Short description", "SQL;")
     # ─────────────────────────────────────────────────────────────────────────
+
+    # ── v15: user blocking (added on main as "v4"; renumbered when the branches were
+    # merged, since this branch already used 4-14. IF NOT EXISTS keeps it harmless on
+    # databases that created the table as main's v4.)
+    (15, "Add block_list table",
+     """
+     CREATE TABLE IF NOT EXISTS block_list (
+         blocker_id INTEGER NOT NULL,
+         blocked_id INTEGER NOT NULL,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+         PRIMARY KEY (blocker_id, blocked_id),
+         FOREIGN KEY(blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+         FOREIGN KEY(blocked_id) REFERENCES users(id) ON DELETE CASCADE
+     );
+     """),
+
+    # ── v16: databases that ran main's v4 (block_list) recorded version 4 as done and
+    # so skipped this branch's v4 (channels.is_private). Add the column again; where it
+    # already exists the runner sees "duplicate column" and just marks this done.
+    (16, "Re-apply channels.is_private (version 4 collision after merge)",
+     """
+     ALTER TABLE channels ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0;
+     """),
 ]
 
 

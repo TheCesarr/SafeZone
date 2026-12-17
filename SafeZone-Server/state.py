@@ -1,9 +1,8 @@
 from typing import List, Dict
 from fastapi import WebSocket
 import json
-import sqlite3
-import datetime
-from database import DB_NAME
+import asyncio
+from database import get_db_connection
 
 # --- Classes ---
 class VoiceRoom:
@@ -56,31 +55,133 @@ rooms: Dict[str, VoiceRoom] = {}
 
 lobby = Lobby()
 
-# --- Broadcast Helpers ---
+# ── In-Memory User Status Cache ──────────────────────────────────────────────
+# Instead of querying the DB on every broadcast, we maintain an in-memory cache
+# of online users' display data. The cache is updated when:
+#   - A user connects to the lobby (set from DB)
+#   - A user changes their status (updated via WS message)
+#   - A user disconnects (removed from cache)
+#
+# Structure: { username: { username, status, preferred_status, custom_status,
+#                           display_name, avatar_url, avatar_color, discriminator } }
+_user_cache: Dict[str, dict] = {}
+
+
+def cache_user_status(username: str, data: dict = None):
+    """
+    Populate or update the in-memory cache for a user.
+    If `data` is None, fetch from DB (used on first connect).
+    """
+    if data is not None:
+        _user_cache[username] = data
+        return
+
+    # Fetch from DB on first connect
+    try:
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute(
+            "SELECT username, status, preferred_status, custom_status, "
+            "display_name, avatar_url, avatar_color, discriminator "
+            "FROM users WHERE username = ?",
+            (username,)
+        )
+        row = c.fetchone()
+        conn.close()
+        if row:
+            _user_cache[username] = dict(row)
+    except Exception:
+        pass
+
+
+_CACHE_COLUMNS = ("username, status, preferred_status, custom_status, "
+                  "display_name, avatar_url, avatar_color, discriminator")
+
+
+def _fill_cache(usernames: List[str]):
+    """Load several users into the cache with one query."""
+    if not usernames:
+        return
+    try:
+        conn = get_db_connection()
+        try:
+            marks = ",".join("?" for _ in usernames)
+            for row in conn.execute(f"SELECT {_CACHE_COLUMNS} FROM users WHERE username IN ({marks})", usernames):
+                _user_cache[row["username"]] = dict(row)
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def invalidate_cached_user(username: str = None):
+    """Profile / status changed: reload on the next broadcast (everyone if no name given)."""
+    if username is None:
+        _user_cache.clear()
+    else:
+        _user_cache.pop(username, None)
+
+
+def update_cached_status(username: str, status: str, preferred_status: str = None):
+    """Update only the status fields in cache (no DB query needed)."""
+    if username in _user_cache:
+        _user_cache[username]['status'] = status
+        if preferred_status is not None:
+            _user_cache[username]['preferred_status'] = preferred_status
+
+
+def remove_cached_user(username: str):
+    """Remove user from cache on disconnect."""
+    _user_cache.pop(username, None)
+
+
+# ── Debounced Broadcast ──────────────────────────────────────────────────────
+# Multiple rapid events (e.g. 5 users joining simultaneously) are coalesced
+# into a single broadcast after a short delay, reducing WebSocket traffic.
+_broadcast_task: asyncio.Task = None
+_BROADCAST_DEBOUNCE_MS = 150  # 150ms debounce window
+
+
+async def _debounced_broadcast():
+    """Wait for debounce window then perform the actual broadcast."""
+    await asyncio.sleep(_BROADCAST_DEBOUNCE_MS / 1000.0)
+    await _do_broadcast()
+
 
 async def broadcast_room_update():
-    # 1. Global Online Users
+    """
+    Schedule a debounced lobby broadcast.
+    If called multiple times within 150ms, only the last one fires.
+    """
+    global _broadcast_task
+    # Cancel any pending broadcast
+    if _broadcast_task and not _broadcast_task.done():
+        _broadcast_task.cancel()
+    _broadcast_task = asyncio.create_task(_debounced_broadcast())
+
+
+async def _do_broadcast():
+    """
+    Actual broadcast logic — reads from in-memory cache (no DB query).
+    Builds the JSON payload once and sends it to all lobby connections.
+    """
+    # 1. Online Users — from the cache; anyone missing (just connected, or their
+    #    profile changed) is loaded in one query
     online_usernames = lobby.online_usernames()
-    
-    # Fetch status for these users from DB
+    _fill_cache([u for u in online_usernames if u not in _user_cache])
     users_with_status = []
-    if online_usernames:
-        placeholders = ','.join('?' for _ in online_usernames)
-        conn = sqlite3.connect(DB_NAME)
-        conn.row_factory = sqlite3.Row
-        c = conn.cursor()
-        c.execute(f"SELECT username, status, preferred_status, custom_status, display_name, avatar_url, avatar_color, discriminator FROM users WHERE username IN ({placeholders})", online_usernames)
-        rows = c.fetchall()
-        
-        for row in rows:
-            users_with_status.append(dict(row))
-        conn.close()
+    for uname in online_usernames:
+        cached = _user_cache.get(uname)
+        if cached:
+            users_with_status.append(cached)
 
     # 2. Room Details (Who is in which room)
     room_details = {}
     for r_id, r in rooms.items():
-        room_details[r_id] = [u['user_id'] for u in r.active_connections]
+        if r.active_connections:  # Skip empty rooms
+            room_details[r_id] = [u['user_id'] for u in r.active_connections]
 
+    # 3. Build JSON once, send to all
     message = json.dumps({
         "type": "lobby_update",
         "total_online": len(online_usernames),
@@ -88,12 +189,13 @@ async def broadcast_room_update():
         "room_details": room_details
     })
     
-    for username in lobby.online_usernames():
+    for username in online_usernames:
         await lobby.send(username, message)  # drops sockets that fail
 
 async def broadcast_lobby_update():
     """Broadcast server list update to all lobby users."""
-    await broadcast_room_update()  # This already handles lobby updates
+    await broadcast_room_update()
+
 
 async def broadcast_user_list(room_id: str):
     """Notifies users IN a specific room about who is with them."""
@@ -112,12 +214,12 @@ async def broadcast_user_list(room_id: str):
             "camera_stream_id": conn.get('camera_stream_id'),
         })
 
-    message = { "type": "user_list", "users": users }
+    message = json.dumps({ "type": "user_list", "users": users })
     
     for conn in room.active_connections:
         try:
-            await conn['ws'].send_text(json.dumps(message))
-        except:
+            await conn['ws'].send_text(message)
+        except Exception:
             pass
 
 
@@ -130,8 +232,7 @@ async def enforce_room_access(server_id: str):
     """
     from utils import check_channel_access  # local import: utils <-> state stay decoupled
 
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
+    conn = get_db_connection()
     c = conn.cursor()
     c.execute("SELECT id FROM channels WHERE server_id = ?", (server_id,))
     channel_ids = {row['id'] for row in c.fetchall()}
@@ -181,8 +282,7 @@ async def notify_channel_message(channel_id: str, message_id: int, sender_userna
         _MENTION_RE = re.compile(r'@([\w.]+)')
 
     try:
-        conn = sqlite3.connect(DB_NAME)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         c = conn.cursor()
         c.execute("SELECT server_id, name FROM channels WHERE id = ?", (channel_id,))
         channel = c.fetchone()
