@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gizlilik Politikası ve KVKK Aydınlatma Metni · SafeZone</title>
+  <meta name="description" content="SafeZone'un hangi kişisel verileri, neden ve ne kadar süreyle işlediği; haklarınız ve nasıl başvurabileceğiniz.">
+  <meta name="theme-color" content="#07060d">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="../assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body class="subpage">
+  <div class="bg" aria-hidden="true">
+    <div class="bg-aurora"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+    <div class="bg-grid"></div>
+    <canvas id="stars"></canvas>
+  </div>
+
+  <header class="nav" id="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="../" aria-label="SafeZone ana sayfa"><img src="../assets/logo.svg" alt="" width="30" height="30"><span>SafeZone</span></a>
+      <a class="btn btn-sm btn-ghost nav-back" href="../">Ana sayfa</a>
+    </div>
+  </header>
+
+  <main class="page">
+    <article class="wrap prose">
+      <p class="kicker">Yasal</p>
+      <h1>Gizlilik Politikası ve KVKK Aydınlatma Metni</h1>
+      <p class="updated">Son güncelleme: <time datetime="2026-12-18">18 Aralık 2026</time></p>
+
+      <p>
+        Bu metin, SafeZone masaüstü uygulamasını ve SafeZone sunucusunu kullanırken hangi kişisel verilerinin,
+        hangi amaçla ve ne kadar süreyle işlendiğini, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK")
+        kapsamındaki haklarını ve bunları nasıl kullanabileceğini açıklar.
+      </p>
+
+      <h2>1. Veri sorumlusu</h2>
+      <p>
+        Veri sorumlusu <span class="ph">[Veri sorumlusunun adı soyadı veya unvanı]</span>'dır
+        (bundan sonra "biz"). Bize <span class="ph">[iletişim e-postası]</span> adresinden ulaşabilirsin.
+      </p>
+
+      <h2>2. Hangi verileri işliyoruz?</h2>
+      <h3>Hesap bilgileri</h3>
+      <ul>
+        <li>E-posta adresi, kullanıcı adı, görünen isim ve profil rengi</li>
+        <li>Şifre ve kurtarma PIN'i: yalnızca tek yönlü şifrelenmiş halleri (bcrypt) saklanır, kimse açık halini göremez</li>
+        <li>İki adımlı doğrulamayı açarsan: doğrulama uygulamanla paylaşılan gizli anahtar ve yedek kodlarının tek yönlü şifrelenmiş halleri</li>
+        <li>Şifre sıfırlama kodu istersen: kodun tek yönlü şifrelenmiş hali, en fazla 15 dakika</li>
+        <li>Yüklediğin profil resmi, durumun ve durum mesajın</li>
+      </ul>
+      <h3>İletişim içerikleri</h3>
+      <ul>
+        <li>Sunucu kanallarına ve özel mesajlara yazdığın mesajlar, bunların düzenleme geçmişi, tepkiler ve yüklediğin dosyalar</li>
+        <li>Arkadaş listen, arkadaşlık istekleri ve engellediğin kişiler</li>
+        <li>Üyesi olduğun sunucular, rollerin, sunucu ve kanal bildirim ayarların, okundu bilgileri</li>
+      </ul>
+      <h3>Kullanım ve güvenlik kayıtları</h3>
+      <ul>
+        <li>Oturumlar: giriş yaptığın cihazın tarayıcı/uygulama bilgisi, IP adresi, oturumun açılış ve son kullanım zamanı</li>
+        <li>Ses kanallarına giriş ve çıkış zamanları (kayıt değil, yalnızca kimin ne zaman katıldığı)</li>
+        <li>Sunucu yönetimi kayıtları (denetim kaydı): rol değişiklikleri, atma, yasaklama gibi moderasyon işlemleri</li>
+        <li>Şikayetler: bir mesajı bildirdiğinde kimin bildirdiği, sebep, açıklama ve mesajın o anki metni. Bunları yalnızca o sunucunun moderatörleri görür</li>
+        <li>Sunucu ve web sunucusu günlükleri: IP adresi, istek zamanı ve hata kayıtları</li>
+      </ul>
+      <h3>Sesli ve görüntülü görüşmeler</h3>
+      <p>
+        Ses, kamera ve ekran paylaşımı <strong>kaydedilmez ve sunucuda saklanmaz</strong>. Görüşme mümkün olduğunda
+        kullanıcılar arasında doğrudan, şifreli (WebRTC, DTLS-SRTP) olarak akar. Doğrudan bağlantı kurulamazsa,
+        içeriği okuyamayan bir aktarım sunucusu (TURN) üzerinden şifreli olarak geçer.
+      </p>
+      <p class="note">
+        <strong>Bilmen gereken:</strong> Doğrudan bağlantıda görüşmedeki diğer kişilerin cihazları, bağlantı kurabilmek için
+        senin IP adresini görür. Ayrıca bağlantı yolunu bulmak için Google'ın STUN sunucularına (stun.l.google.com)
+        IP adresin gönderilir.
+      </p>
+      <h3>Bu cihazda saklananlar</h3>
+      <p>
+        Oturum anahtarın, tema, ses ve kısayol ayarların yalnızca kendi bilgisayarında, uygulamanın kendi deposunda tutulur.
+        Uygulama reklam veya izleme çerezi kullanmaz.
+      </p>
+
+      <h2>3. Neden işliyoruz ve hukuki sebebi</h2>
+      <ul>
+        <li><strong>Hizmeti sunmak</strong> (hesap, mesajlaşma, sunucular, sesli görüşme): hizmet sözleşmesinin kurulması ve ifası (KVKK m. 5/2-c).</li>
+        <li><strong>Hesap güvenliği ve kötüye kullanımın önlenmesi</strong> (oturum ve IP kayıtları, giriş denemesi sınırları, moderasyon kayıtları): meşru menfaatimiz (KVKK m. 5/2-f).</li>
+        <li><strong>Yasal yükümlülükler</strong> (yetkili makamların talepleri, 5651 sayılı Kanun kapsamındaki yükümlülükler): kanunlarda açıkça öngörülmesi ve hukuki yükümlülük (KVKK m. 5/2-a ve 5/2-ç).</li>
+      </ul>
+      <p>Verilerin reklam, profil çıkarma veya satış amacıyla kullanılmaz.</p>
+
+      <h2>4. Kimlere aktarılıyor?</h2>
+      <ul>
+        <li><strong>Barındırma sağlayıcısı:</strong> SafeZone sunucusunun çalıştığı sanal sunucu (VPS) sağlayıcısı. Sunucu yurt dışında bulunursa verilerin KVKK m. 9 kapsamında yurt dışına aktarılmış olur.</li>
+        <li><strong>GitHub (Microsoft):</strong> Uygulama ve güncellemeler GitHub üzerinden indirilir. İndirme sırasında IP adresin GitHub'a ulaşır. Bu web sitesi de GitHub Pages'te barındırılır.</li>
+        <li><strong>Google:</strong> Sesli görüşmede bağlantı yolunu bulmak için kullanılan STUN sunucuları (yalnızca IP adresi).</li>
+        <li><strong>E-posta gönderim hizmeti</strong> (kullanılıyorsa): Şifre sıfırlama kodunu istediğinde, kodu iletmek için e-posta adresin ve e-postanın içeriği bu hizmete gönderilir.</li>
+        <li><strong>Cloudflare</strong> (kullanılıyorsa): Sunucuyu saldırılara karşı korumak için trafik Cloudflare üzerinden geçebilir.</li>
+        <li><strong>Yetkili kamu kurum ve kuruluşları:</strong> Yalnızca kanunen zorunlu olduğunda ve talep edilen ölçüde.</li>
+      </ul>
+      <p>
+        Bir sunucuya yazdığın mesajları o sunucunun üyeleri görür. Sunucu sahipleri ve yetkili rolleri,
+        kendi sunucularındaki mesajları silebilir ve moderasyon kayıtlarını görebilir.
+      </p>
+
+      <h2>5. Ne kadar süre saklıyoruz?</h2>
+      <ul>
+        <li><strong>Hesap ve içerikler:</strong> hesabın açık olduğu sürece. Hesabını silince hesap bilgilerin, özel mesajların, arkadaş listen, oturumların ve ses kanalı kayıtların hemen silinir.</li>
+        <li><strong>Sunucu mesajların:</strong> hesabını silerken tercih edersin. Ya hepsi silinir ya da adın kaldırılarak "Silinmiş kullanıcı" olarak bırakılır.</li>
+        <li><strong>Oturumlar:</strong> 30 gün kullanılmayan oturum kendiliğinden sona erer ve silinir.</li>
+        <li><strong>Şikayetler:</strong> moderatörler kapattıktan 90 gün sonra silinir. Hesabın silinirse şikayetlerdeki adın kaldırılır, şikayet edilen mesajın kopyası bu süre boyunca kalır.</li>
+        <li><strong>Yedekler:</strong> günlük yedekler 14 gün sonra silinir. Silinen bir hesap bu süre içinde yalnızca yedeklerde kalır.</li>
+        <li><strong>Günlük kayıtları:</strong> güvenlik ve hata ayıklama için makul bir süre tutulur. Yasal bir saklama yükümlülüğü varsa o süre uygulanır.</li>
+      </ul>
+
+      <h2>6. Haklarınız (KVKK m. 11)</h2>
+      <p>Bize başvurarak şunları talep edebilirsin:</p>
+      <ul>
+        <li>Kişisel verilerinin işlenip işlenmediğini öğrenmek, işlenmişse bilgi istemek</li>
+        <li>İşlenme amacını ve amacına uygun kullanılıp kullanılmadığını öğrenmek</li>
+        <li>Yurt içinde veya yurt dışında aktarıldığı üçüncü kişileri bilmek</li>
+        <li>Eksik veya yanlış işlenmişse düzeltilmesini istemek</li>
+        <li>KVKK m. 7'deki şartlar çerçevesinde silinmesini veya yok edilmesini istemek</li>
+        <li>Düzeltme ve silme işlemlerinin, verilerin aktarıldığı üçüncü kişilere bildirilmesini istemek</li>
+        <li>Münhasıran otomatik sistemlerle analiz edilmesi sonucu aleyhine bir sonuç çıkmasına itiraz etmek</li>
+        <li>Kanuna aykırı işleme nedeniyle zarara uğrarsan zararın giderilmesini talep etmek</li>
+      </ul>
+      <p>
+        Hesabını ve verilerini istediğin an uygulamadan kendin silebilirsin: <em>Ayarlar → Hesap ve Güvenlik → Hesabı Sil</em>.
+        Diğer talepler için <span class="ph">[iletişim e-postası]</span> adresine yaz. Başvurunu en geç 30 gün içinde ücretsiz
+        olarak yanıtlarız. Yanıtımızdan memnun kalmazsan Kişisel Verileri Koruma Kurulu'na şikâyette bulunabilirsin.
+      </p>
+
+      <h2>7. Güvenlik</h2>
+      <p>
+        Şifreler tek yönlü şifrelenmiş olarak saklanır, yetkiler her işlemde sunucuda denetlenir, giriş denemeleri sınırlandırılır,
+        sunucu yetkisiz bir kullanıcıyla ve güvenlik duvarı arkasında çalışır. Yine de internet üzerinden yapılan hiçbir
+        iletimin tamamen güvenli olduğu garanti edilemez.
+      </p>
+
+      <h2>8. Çocuklar</h2>
+      <p>SafeZone 13 yaşından küçüklere yönelik değildir. 18 yaşından küçüksen ebeveyninin veya vasinin iznini alman gerekir.</p>
+
+      <h2>9. Bu web sitesi</h2>
+      <p>
+        Bu site çerez kullanmaz ve ziyaretçi takibi yapmaz. Yazı tipleri sitenin kendisinden yüklenir. İndir düğmesinin
+        son sürümü gösterebilmesi için tarayıcın GitHub'ın herkese açık arayüzünden sürüm bilgisini çeker.
+        GitHub Pages, siteyi sunarken IP adresini kendi günlüklerine kaydedebilir.
+      </p>
+
+      <h2>10. Değişiklikler</h2>
+      <p>Bu metni güncelleyebiliriz. Önemli bir değişiklik olursa uygulamada veya bu sayfada duyururuz. Güncel hali her zaman burada yer alır.</p>
+    </article>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <a class="brand" href="../"><img src="../assets/logo.svg" alt="" width="24" height="24"><span>SafeZone</span></a>
+      <nav aria-label="Alt menü" class="foot-links">
+        <a href="../gizlilik/" aria-current="page">Gizlilik</a>
+        <a href="../kosullar/">Kullanım Koşulları</a>
+        <a href="https://github.com/TheCesarr/SafeZone" rel="noopener">GitHub</a>
+      </nav>
+      <small>© <span id="year">2026</span> SafeZone</small>
+    </div>
+  </footer>
+  <script src="../assets/site.js" defer></script>
+</body>
+</html>
