@@ -5,14 +5,32 @@ from database import init_db
 from utils import log_event, LOG_FILE, logger
 import uvicorn
 import os
+import asyncio
+from contextlib import asynccontextmanager
 import datetime
 from urllib.parse import quote
 
 # Routers
 from routers import auth, server, channel, friends, chat, user, admin, voice, moderation, twofa, recovery
 
+# Expired sessions already stop working (active_sessions view); a daily purge just
+# keeps the table small.
+@asynccontextmanager
+async def lifespan(app):
+    from utils import purge_expired_sessions
+
+    async def purge_daily():
+        while True:
+            await asyncio.sleep(24 * 3600)
+            purge_expired_sessions()
+
+    task = asyncio.create_task(purge_daily())
+    yield
+    task.cancel()
+
+
 # App Init
-app = FastAPI(title="SafeZone Backend", version="1.0.3")
+app = FastAPI(title="SafeZone Backend", version="1.0.3", lifespan=lifespan)
 
 # Setup
 os.makedirs("uploads", exist_ok=True)
@@ -74,20 +92,9 @@ init_db()
 from database import init_admin
 init_admin()
 
-# Expired sessions already stop working (active_sessions view); this just keeps
-# the table small. Once at start-up, then daily.
-import asyncio
+# Once at start-up (the lifespan task above repeats it daily)
 from utils import purge_expired_sessions
 purge_expired_sessions()
-
-
-@app.on_event("startup")
-async def _schedule_session_purge():
-    async def loop():
-        while True:
-            await asyncio.sleep(24 * 3600)
-            purge_expired_sessions()
-    asyncio.create_task(loop())
 
 # Include Routers
 app.include_router(auth.router)

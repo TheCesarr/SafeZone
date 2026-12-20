@@ -392,7 +392,7 @@ async def send_dm(dm: DMSend):
             "id": message_id,
             "sender": sender['username'],
             "content": dm.content,
-            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")  # same UTC format as the DB
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")  # same UTC format as the DB
         }))
 
         return {"status": "success", "id": message_id}

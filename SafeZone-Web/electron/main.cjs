@@ -86,11 +86,17 @@ autoUpdater.on('error', (err) => {
     console.error('[AutoUpdater] Error:', err);
 });
 
+// A failed check (offline, GitHub down) is logged by the 'error' handler above; don't let it
+// surface as an unhandled promise rejection.
+function checkForUpdates() {
+    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+}
+
 ipcMain.handle('install-update', () => {
     autoUpdater.quitAndInstall();
 });
 ipcMain.handle('check-for-updates', () => {
-    if (app.isPackaged) autoUpdater.checkForUpdatesAndNotify();
+    if (app.isPackaged) checkForUpdates();
 });
 
 // ── IPC Handlers ──────────────────────────────────────────────────────────────
@@ -341,7 +347,7 @@ async function createWindow() {
     win.once('ready-to-show', () => {
         if (!startHidden) win.show();
         if (isPackaged) {
-            autoUpdater.checkForUpdatesAndNotify();
+            checkForUpdates();
         }
     });
 

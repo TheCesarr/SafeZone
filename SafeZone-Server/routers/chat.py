@@ -438,7 +438,7 @@ async def edit_message(data: dict):
                     "type": "message_edited",
                     "message_id": message_id,
                     "content": new_content,
-                    "edited_at": str(datetime.datetime.utcnow().isoformat()) if hasattr(datetime, 'datetime') else ""
+                    "edited_at": datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat()
                 })))
 
         return {"status": "success"}
@@ -1309,7 +1309,7 @@ async def _handle_chat_message(data: dict, user_id: str, room_id: str, room, web
             "id": msg_id,
             "sender": user_row['username'],
             "text": data.get('text', ""),
-            "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             "attachment_url": data.get('attachment_url'),
             "attachment_type": data.get('attachment_type'),
             "attachment_name": data.get('attachment_name'),

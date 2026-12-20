@@ -36,7 +36,7 @@ const AppRoot = () => {
         else if (authMode === 'reset') handleResetPassword(authInput.email, authInput.recovery_pin, authInput.password, authInput.totp_code.trim() || undefined);
     };
 
-    const fieldStyle = { width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' };
+    const fieldStyle = { width: '100%', boxSizing: 'border-box', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' };
     const labelStyle = { display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 };
     // Local background (no image from a third-party site on the login screen)
     const screenBackground = 'radial-gradient(900px 600px at 15% 10%, rgba(123,97,255,0.45), transparent 70%), '
@@ -96,7 +96,7 @@ const AppRoot = () => {
                             )}
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>E-POSTA</label>
-                                <input type="email" value={authInput.email} disabled={resetMethod === 'email' && resetCodeSent} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="email" value={authInput.email} disabled={resetMethod === 'email' && resetCodeSent} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} style={fieldStyle} />
                             </div>
                             {resetMethod === 'email' && !resetCodeSent && (
                                 <p style={{ color: '#b9bbbe', fontSize: 13, margin: '0 0 6px' }}>Bu adrese 8 haneli bir sıfırlama kodu göndereceğiz.</p>
@@ -110,13 +110,13 @@ const AppRoot = () => {
                             {resetMethod === 'pin' && (<>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>KURTARMA PIN (4 Haneli)</label>
-                                <input type="text" maxLength="4" value={authInput.recovery_pin} onChange={e => setAuthInput({ ...authInput, recovery_pin: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="text" maxLength="4" value={authInput.recovery_pin} onChange={e => setAuthInput({ ...authInput, recovery_pin: e.target.value })} style={fieldStyle} />
                             </div>
                             </>)}
                             {(resetMethod === 'pin' || resetCodeSent) && (
                             <div style={{ marginBottom: 20 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>YENİ ŞİFRE <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· en az 8 karakter</span></label>
-                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={fieldStyle} />
                             </div>
                             )}
                             {resetNeeds2FA && (resetMethod === 'pin' || resetCodeSent) && (
@@ -132,11 +132,11 @@ const AppRoot = () => {
                         <>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>E-POSTA</label>
-                                <input type="email" value={authInput.email} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} onKeyDown={e => e.key === 'Enter' && handleAuthSubmit()} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="email" value={authInput.email} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} onKeyDown={e => e.key === 'Enter' && handleAuthSubmit()} style={fieldStyle} />
                             </div>
                             <div style={{ marginBottom: 20 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>ŞİFRE</label>
-                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} onKeyDown={e => e.key === 'Enter' && handleAuthSubmit()} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} onKeyDown={e => e.key === 'Enter' && handleAuthSubmit()} style={fieldStyle} />
                             </div>
                         </>
                     )}
@@ -145,23 +145,23 @@ const AppRoot = () => {
                         <>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>E-POSTA (*)</label>
-                                <input type="email" value={authInput.email} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="email" value={authInput.email} onChange={e => setAuthInput({ ...authInput, email: e.target.value })} style={fieldStyle} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>KULLANICI ADI (*) <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· harf, rakam, _ (2-32)</span></label>
-                                <input type="text" value={authInput.username} onChange={e => setAuthInput({ ...authInput, username: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="text" value={authInput.username} onChange={e => setAuthInput({ ...authInput, username: e.target.value })} style={fieldStyle} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>GÖRÜNEN İSİM</label>
-                                <input type="text" value={authInput.display_name} onChange={e => setAuthInput({ ...authInput, display_name: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="text" value={authInput.display_name} onChange={e => setAuthInput({ ...authInput, display_name: e.target.value })} style={fieldStyle} />
                             </div>
                             <div style={{ marginBottom: 15 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>ŞİFRE (*) <span style={{ fontWeight: 'normal', textTransform: 'none' }}>· en az 8 karakter</span></label>
-                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="password" value={authInput.password} onChange={e => setAuthInput({ ...authInput, password: e.target.value })} style={fieldStyle} />
                             </div>
                             <div style={{ marginBottom: 20 }}>
                                 <label style={{ display: 'block', color: '#b9bbbe', fontSize: 12, fontWeight: 'bold', marginBottom: 5 }}>KURTARMA PIN (4 Haneli - Şifre Sıfırlama İçin)</label>
-                                <input type="text" maxLength="4" value={authInput.recovery_pin} onChange={e => setAuthInput({ ...authInput, recovery_pin: e.target.value })} style={{ width: '100%', padding: 10, borderRadius: 3, border: '1px solid #202225', background: '#202225', color: '#fff' }} />
+                                <input type="text" maxLength="4" value={authInput.recovery_pin} onChange={e => setAuthInput({ ...authInput, recovery_pin: e.target.value })} style={fieldStyle} />
                             </div>
                         </>
                     )}
