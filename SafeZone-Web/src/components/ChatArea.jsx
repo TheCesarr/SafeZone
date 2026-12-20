@@ -80,6 +80,13 @@ const MessageActionButton = ({ label, icon, onClick }) => (
     </button>
 );
 
+const REMARK_PLUGINS = [remarkGfm];
+// Parsing Markdown is the costly part of drawing a message. Memoised on the text, so a new
+// message, a typing indicator or a status change doesn't re-parse every message on screen.
+const MessageMarkdown = React.memo(function MessageMarkdown({ text, components }) {
+    return <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>{text}</ReactMarkdown>;
+});
+
 const ChatArea = ({
     selectedChannel,
     selectedDM,
@@ -227,21 +234,56 @@ const ChatArea = ({
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
 
-    // Scroll bottom on new incoming messages (but not when loading older)
+    // Opening a channel or DM lands at the newest message at once (no smooth scroll through
+    // the whole history, which also made the list briefly look "scrolled to the top" and
+    // fetched an extra page of old messages). Smooth scrolling is only for new messages.
     const prevMsgCount = useRef(0);
-    React.useEffect(() => {
+    const needsInitialScroll = useRef(true);
+    const conversationKey = selectedDM ? `dm:${selectedDM.username}` : `ch:${selectedChannel?.id}`;
+    React.useLayoutEffect(() => {
+        needsInitialScroll.current = true;
+        prevMsgCount.current = 0;
+        prevScrollHeight.current = 0;
+    }, [conversationKey]);
+
+    // Layout effect: the position is fixed before the browser paints, so nothing jumps
+    React.useLayoutEffect(() => {
         const container = scrollContainerRef.current;
         if (!container) return;
-        const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 200;
-        // Only scroll to bottom if near bottom or first load
-        if (isNearBottom || prevMsgCount.current === 0) {
-            scrollToBottom();
-        } else if (currentMessages.length > prevMsgCount.current) {
-            // Older messages loaded: restore scroll position
+        if (needsInitialScroll.current) {
+            if (currentMessages.length) {
+                container.scrollTop = container.scrollHeight;
+                needsInitialScroll.current = false;
+            }
+        } else if (prevScrollHeight.current && currentMessages.length > prevMsgCount.current) {
+            // Older messages were added on top: keep the same message in view
             container.scrollTop = container.scrollHeight - prevScrollHeight.current;
+            prevScrollHeight.current = 0;
+        } else if (container.scrollHeight - container.scrollTop - container.clientHeight < 200) {
+            scrollToBottom();
         }
         prevMsgCount.current = currentMessages.length;
     }, [currentMessages, typingUsers]);
+
+    // Images and videos finish loading after the list is drawn and make it taller: if the
+    // newest message was in view, keep it in view (load doesn't bubble, so listen in capture).
+    const pinnedToBottom = useRef(true);
+    React.useEffect(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const onScrollPin = () => { pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
+        const onMediaLoad = (e) => {
+            if ((e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO') && pinnedToBottom.current) el.scrollTop = el.scrollHeight;
+        };
+        el.addEventListener('scroll', onScrollPin, { passive: true });
+        el.addEventListener('load', onMediaLoad, true);
+        el.addEventListener('loadedmetadata', onMediaLoad, true);
+        return () => {
+            el.removeEventListener('scroll', onScrollPin);
+            el.removeEventListener('load', onMediaLoad, true);
+            el.removeEventListener('loadedmetadata', onMediaLoad, true);
+        };
+    }, [conversationKey]);
 
     // The reply bar / attachment preview make the composer taller: stay pinned to the bottom
     React.useLayoutEffect(() => {
@@ -259,7 +301,7 @@ const ChatArea = ({
     // Infinite scroll: detect scroll to top
     const handleScroll = useCallback(() => {
         const container = scrollContainerRef.current;
-        if (!container) return;
+        if (!container || needsInitialScroll.current) return;
         if (container.scrollTop < 80 && hasMore && !isLoadingMore && loadMoreMessages) {
             prevScrollHeight.current = container.scrollHeight;
             loadMoreMessages();
@@ -707,9 +749,7 @@ const ChatArea = ({
                                         </div>
                                     ) : (
                                         <div className="sz-message-text" style={{ color: colors.text, fontSize: '15px', lineHeight: '1.375', wordBreak: 'break-word' }}>
-                                            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                                                {text}
-                                            </ReactMarkdown>
+                                            <MessageMarkdown text={text} components={markdownComponents} />
                                             {msg.edited_at && (
                                                 <span
                                                     role="button"
@@ -737,11 +777,13 @@ const ChatArea = ({
                                                 <img
                                                     src={getUrl(msg.attachment_url)}
                                                     alt={msg.attachment_name || 'Resim'}
+                                                    loading="lazy"
+                                                    decoding="async"
                                                     style={{ maxWidth: 'min(400px, 100%)', maxHeight: '320px', borderRadius: '8px', cursor: 'pointer', display: 'block' }}
                                                     onClick={() => setLightbox({ url: getUrl(msg.attachment_url), name: msg.attachment_name || 'Resim' })}
                                                 />
                                             ) : msg.attachment_type === 'video' ? (
-                                                <video src={getUrl(msg.attachment_url)} controls style={{ maxWidth: 'min(400px, 100%)', borderRadius: '8px', display: 'block' }} />
+                                                <video src={getUrl(msg.attachment_url)} controls preload="metadata" style={{ maxWidth: 'min(400px, 100%)', borderRadius: '8px', display: 'block' }} />
                                             ) : (
                                                 <a href={getUrl(msg.attachment_url)} target="_blank" rel="noreferrer" style={{
                                                     display: 'inline-flex',

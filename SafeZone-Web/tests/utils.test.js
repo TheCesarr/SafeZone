@@ -63,3 +63,16 @@ test('yetki bitleri: yönetici her şeyi yapabilir, diğerleri yalnızca kendi b
     assert.equal(hasPermission(PERMISSIONS.ADMINISTRATOR, PERMISSIONS.MANAGE_MESSAGES), true);
     assert.equal(hasPermission(undefined, PERMISSIONS.SEND_MESSAGES), false);
 });
+
+test('Opus DTX yalnızca opus satırına bir kez eklenir', async () => {
+    const { withOpusDtx } = await import('../src/utils/rtcTuning.js');
+    const sdp = 'v=0\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=rtpmap:96 VP8/90000\r\na=fmtp:96 x=1\r\n';
+    const out = withOpusDtx({ type: 'offer', sdp });
+    assert.equal(out.type, 'offer');
+    assert.match(out.sdp, /a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1\r\n/);
+    assert.match(out.sdp, /a=fmtp:96 x=1\r\n/);
+    assert.equal(withOpusDtx(out).sdp, out.sdp); // idempotent
+    assert.equal(withOpusDtx(null), null);
+    const noOpus = { type: 'answer', sdp: 'v=0\r\na=rtpmap:96 VP8/90000\r\n' };
+    assert.equal(withOpusDtx(noOpus), noOpus);
+});

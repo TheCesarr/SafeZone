@@ -1118,18 +1118,24 @@ async def room_endpoint(websocket: WebSocket, room_id: str, user_id: str, token:
         }))
 
     # --- SEND CHAT HISTORY ---
+    # Current clients load history over HTTP (paged, same as scrolling up) and connect with
+    # history=0, so the 50 messages aren't downloaded twice. Older clients still get them here:
+    # the latest 50, oldest first (this used to send the *first* 50 of the channel).
+    history_limit = 0 if websocket.query_params.get("history") == "0" else 50
     conn = get_db_connection()
     c = conn.cursor()
     c.execute('''
-        SELECT cm.id, cm.content, cm.timestamp, cm.attachment_url, cm.attachment_type,
-               cm.attachment_name, cm.edited_at, cm.reply_to_id, cm.is_pinned,
-               u.username as sender
-        FROM channel_messages cm
-        JOIN users u ON cm.sender_id = u.id
-        WHERE cm.channel_id = ?
-        ORDER BY cm.timestamp ASC
-        LIMIT 50
-    ''', (room_id,))
+        SELECT * FROM (
+            SELECT cm.id, cm.content, cm.timestamp, cm.attachment_url, cm.attachment_type,
+                   cm.attachment_name, cm.edited_at, cm.reply_to_id, cm.is_pinned,
+                   u.username as sender
+            FROM channel_messages cm
+            JOIN users u ON cm.sender_id = u.id
+            WHERE cm.channel_id = ?
+            ORDER BY cm.timestamp DESC, cm.id DESC
+            LIMIT ?
+        ) ORDER BY timestamp ASC, id ASC
+    ''', (room_id, history_limit))
     
     rows = c.fetchall()
     msg_ids = [row['id'] for row in rows]

@@ -3267,3 +3267,13 @@ select.sz-input { cursor: pointer; }
 .sz-2fa-on { display: flex; flex-direction: column; gap: 12px; }
 .sz-2fa-on-head { display: flex; align-items: center; gap: 12px; color: var(--sz-success, #23a55a); }
 .sz-2fa-on-head strong { color: var(--sz-text); }
+
+/* Windows "Animasyonları göster" kapalıysa (prefers-reduced-motion): geçişler anında olur */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

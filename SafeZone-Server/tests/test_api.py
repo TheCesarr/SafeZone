@@ -221,3 +221,58 @@ def test_slowmode_allowed_values(client, make_user, value):
     r = client.post("/channel/rename", json={"token": owner["token"], "channel_id": text["id"],
                                              "new_name": text["name"], "slowmode": value}).json()
     assert r["status"] == "success"
+
+
+# ── data usage ───────────────────────────────────────────────────────────────
+
+def test_room_history_is_latest_and_optional(client, make_user):
+    owner = make_user("hist")
+    _, text, _ = make_server(client, owner)
+    with open_room(client, owner, text["id"]) as ws:
+        for i in range(55):
+            send(ws, f"mesaj {i}", owner["username"])
+
+    ticket = client.post("/auth/ws-ticket", json={"token": owner["token"]}).json()["ticket"]
+    with client.websocket_connect(f"/ws/room/{text['id']}/{owner['username']}?token={ticket}") as ws:
+        history = None
+        for _ in range(10):
+            m = ws.receive_json()
+            if m.get("type") == "history":
+                history = m["messages"]
+                break
+    # Older clients: the latest 50, oldest first (not the channel's first 50)
+    assert [m["text"] for m in history] == [f"mesaj {i}" for i in range(5, 55)]
+
+    # Current clients load history over HTTP and ask the socket not to send it again
+    ticket = client.post("/auth/ws-ticket", json={"token": owner["token"]}).json()["ticket"]
+    with client.websocket_connect(f"/ws/room/{text['id']}/{owner['username']}?token={ticket}&history=0") as ws:
+        ws.send_json({"type": "chat", "text": "işaret"})
+        seen = []
+        for _ in range(10):
+            m = ws.receive_json()
+            seen.append(m.get("type"))
+            if m.get("type") == "chat":
+                break
+    assert "history" not in seen
+
+
+def test_json_is_gzipped(client, make_user):
+    owner = make_user("gz")
+    _, text, _ = make_server(client, owner)
+    with open_room(client, owner, text["id"]) as ws:
+        for i in range(30):
+            send(ws, f"sıkıştırma testi {i} " * 5, owner["username"])
+    r = client.get(f"/channel/{text['id']}/messages?limit=50", headers={**auth(owner), "Accept-Encoding": "gzip"})
+    assert r.headers.get("content-encoding") == "gzip"
+    assert len(r.json()["messages"]) == 30
+
+
+def test_uploads_are_cached_and_not_gzipped(client):
+    import os
+    os.makedirs("uploads", exist_ok=True)
+    with open(os.path.join("uploads", "cache_test.txt"), "w") as f:
+        f.write("x" * 5000)
+    r = client.get("/uploads/cache_test.txt", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert "immutable" in r.headers.get("cache-control", "")
+    assert r.headers.get("content-encoding") is None

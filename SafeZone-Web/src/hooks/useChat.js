@@ -49,12 +49,24 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
     const [isLoadingMore, setIsLoadingMore] = useState(false);
     const currentChannelId = useRef(null);
 
+    // Last messages of recently opened channels: going back to one shows it at once while
+    // the fresh copy loads, instead of an empty list for a moment.
+    const messageCache = useRef(new Map());
+    useEffect(() => {
+        const id = currentChannelId.current;
+        if (!id || !messages.length) return;
+        const cache = messageCache.current;
+        cache.delete(id); // re-insert: most recently used last
+        cache.set(id, messages.slice(-PAGE_SIZE));
+        while (cache.size > 20) cache.delete(cache.keys().next().value);
+    }, [messages]);
+
     // --- CONNECTION ---
     const connectToChannel = async (channel) => {
         if (!channel || channel.type === 'voice') return;
 
-        // Immediately clear messages to prevent stale content from previous channel
-        setMessages([]);
+        // Never show the previous channel's messages: the cached copy of this one, or nothing
+        setMessages(messageCache.current.get(channel.id) || []);
         setSlowmodeUntil(0);
         currentChannelId.current = channel.id;
 
@@ -65,7 +77,8 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         // Switched channel while waiting: that newer call opens its own socket
         if (currentChannelId.current !== channel.id) return;
         if (chatWs.current) chatWs.current.close();
-        const wsUrl = getUrl(`/ws/room/${channel.id}/${userId}?token=${encodeURIComponent(ticket)}`, 'ws');
+        // history=0: the history comes from fetchChannelMessages (HTTP, paged), not twice
+        const wsUrl = getUrl(`/ws/room/${channel.id}/${userId}?token=${encodeURIComponent(ticket)}&history=0`, 'ws');
         chatWs.current = new WebSocket(wsUrl);
 
         const connectedChannelId = channel.id; // capture at connection time
@@ -149,6 +162,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         try {
             const res = await fetch(`${getUrl(`/channel/${channelId}/messages`)}?token=${authState.token}&limit=${PAGE_SIZE}`);
             const data = await res.json();
+            if (currentChannelId.current !== channelId) return; // switched away meanwhile
             if (data.status === 'success') {
                 setMessages(data.messages);
                 setHasMore(data.messages.length >= PAGE_SIZE);
@@ -157,9 +171,13 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
     }
 
     // Infinite scroll: load older messages
+    // A ref, not the isLoadingMore state: scroll events arrive in bursts, faster than a re-render,
+    // and each one used to request the same older page again
+    const loadingMoreRef = useRef(false);
     const loadMoreMessages = async () => {
         const channelId = currentChannelId.current;
-        if (!channelId || isLoadingMore || !hasMore) return;
+        if (!channelId || loadingMoreRef.current || !hasMore) return;
+        loadingMoreRef.current = true;
         setIsLoadingMore(true);
         try {
             const firstMsg = messages[0];
@@ -167,14 +185,18 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
             const url = `${getUrl(`/channel/${channelId}/messages`)}?token=${authState.token}&limit=${PAGE_SIZE}${beforeId ? `&before_id=${beforeId}` : ''}`;
             const res = await fetch(url);
             const data = await res.json();
+            if (currentChannelId.current !== channelId) return; // switched away meanwhile
             if (data.status === 'success' && data.messages.length > 0) {
-                setMessages(prev => [...data.messages, ...prev]);
+                setMessages(prev => {
+                    const have = new Set(prev.map(m => m.id));
+                    return [...data.messages.filter(m => !have.has(m.id)), ...prev];
+                });
                 setHasMore(data.messages.length >= PAGE_SIZE);
             } else {
                 setHasMore(false);
             }
         } catch (e) { console.error(e); }
-        finally { setIsLoadingMore(false); }
+        finally { loadingMoreRef.current = false; setIsLoadingMore(false); }
     }
 
     // --- ACTIONS ---

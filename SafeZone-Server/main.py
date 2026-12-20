@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from database import init_db
 from utils import log_event, LOG_FILE, logger
 import uvicorn
@@ -77,6 +78,30 @@ class TokenHeaderMiddleware:
 
 
 app.add_middleware(TokenHeaderMiddleware)
+
+
+class CompressionAndUploadCache:
+    """JSON answers (message history, server lists) are gzipped when the client accepts it,
+    usually 4-6x smaller. Uploaded files are left alone: they are images and videos that are
+    already compressed, and their names are unique and never reused, so the app may keep
+    them for good instead of asking again every time a message list is drawn."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/uploads/"):
+            async def send_cached(message):
+                if message["type"] == "http.response.start" and message.get("status") == 200:
+                    message = {**message, "headers": [*message.get("headers", []),
+                                                      (b"cache-control", b"public, max-age=31536000, immutable")]}
+                await send(message)
+            return await self.app(scope, receive, send_cached)
+        return await self.gzip(scope, receive, send)
+
+
+app.add_middleware(CompressionAndUploadCache)
 
 app.add_middleware(
     CORSMiddleware,

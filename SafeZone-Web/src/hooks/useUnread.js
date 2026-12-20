@@ -42,6 +42,39 @@ export const useUnread = (token) => {
         return () => { cancelled = true; };
     }, [token]);
 
+    // Read receipts are throttled per conversation: the first one goes at once, later ones within
+    // ACK_INTERVAL are merged into one trailing request (a busy channel used to send one per message).
+    const ACK_INTERVAL = 3000;
+    const pendingAcks = useRef(new Map()); // key -> latest { token, target, id } waiting to be sent
+    const ackTimers = useRef(new Map());   // key -> throttle timer
+    const sendAck = useCallback((t, target, id) => {
+        fetch(getUrl('/user/read-states/ack'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive: true, // may still be in flight when the app closes
+            body: JSON.stringify({ token: t, channel_id: target.channelId || null, dm: target.dm || null, message_id: id }),
+        }).catch(() => { /* best effort; the next read reports again */ });
+    }, []);
+    const startAckWindow = useCallback((key) => {
+        ackTimers.current.set(key, setTimeout(() => {
+            ackTimers.current.delete(key);
+            const p = pendingAcks.current.get(key);
+            if (!p) return;
+            pendingAcks.current.delete(key);
+            sendAck(p.token, p.target, p.id);
+            startAckWindow(key); // keep throttling while messages keep coming
+        }, ACK_INTERVAL));
+    }, [sendAck]);
+    // Closing the app inside a throttle window: send what is waiting
+    useEffect(() => {
+        const flush = () => {
+            for (const p of pendingAcks.current.values()) sendAck(p.token, p.target, p.id);
+            pendingAcks.current.clear();
+        };
+        window.addEventListener('pagehide', flush);
+        return () => window.removeEventListener('pagehide', flush);
+    }, [sendAck]);
+
     /** Tell the server a channel / DM is read up to messageId (or to its newest message). */
     const ackRead = useCallback((target, messageId) => {
         const t = tokenRef.current;
@@ -50,12 +83,13 @@ export const useUnread = (token) => {
         const id = Number.isInteger(messageId) ? messageId : null;
         if (id !== null && id <= (ackedRef.current.get(key) || 0)) return; // already reported
         if (id !== null) ackedRef.current.set(key, id);
-        fetch(getUrl('/user/read-states/ack'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: t, channel_id: target.channelId || null, dm: target.dm || null, message_id: id }),
-        }).catch(() => { /* best effort; the next read reports again */ });
-    }, []);
+        if (ackTimers.current.has(key)) {
+            pendingAcks.current.set(key, { token: t, target, id });
+            return;
+        }
+        sendAck(t, target, id);
+        startAckWindow(key);
+    }, [sendAck, startAckWindow]);
 
     const incrementChannelUnread = useCallback((channelId, mentioned = false) => {
         if (!channelId) return;

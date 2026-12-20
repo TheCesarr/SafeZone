@@ -146,7 +146,9 @@ const AppLayout = () => {
                 chat.fetchChannelMessages(serverData.selectedChannel.id);
             }
         }
-    }, [serverData.selectedChannel]); // eslint-disable-line react-hooks/exhaustive-deps
+        // Keyed on the channel's identity: a refreshed server list or a rename/slow-mode change
+        // hands over a new object for the same channel, which must not reconnect and reload it
+    }, [serverData.selectedChannel?.id, serverData.selectedChannel?.type]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // --- Helpers ---
     const doLogout = useCallback(() => {

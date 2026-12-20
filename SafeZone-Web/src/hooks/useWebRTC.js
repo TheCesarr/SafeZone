@@ -4,6 +4,7 @@ import { getUserVolume } from '../utils/userVolumes';
 import SoundManager from '../utils/SoundManager';
 import toast from '../utils/toast';
 import { NoiseSuppression } from '../audio/NoiseSuppression';
+import { withOpusDtx, capVideoSenders } from '../utils/rtcTuning';
 
 export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedInputId, selectedOutputId, audioSettings, keybinds = {}, isPTTMode = false) => {
     // Media & Connection Refs
@@ -107,7 +108,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
     const sendSignal = (data) => {
         if (roomWs.current?.readyState === WebSocket.OPEN) {
             const userId = authState.user?.username || uuid.current;
-            roomWs.current.send(JSON.stringify({ ...data, uuid: userId }));
+            const payload = data.type === 'offer' || data.type === 'answer' ? { ...data, sdp: withOpusDtx(data.sdp) } : data;
+            roomWs.current.send(JSON.stringify({ ...payload, uuid: userId }));
         }
     }
 
@@ -371,6 +373,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         if (cameraStreamRef.current) {
             cameraStreamRef.current.getVideoTracks().forEach(track => pc.addTrack(track, cameraStreamRef.current));
         }
+        capVideoSenders(pc, screenStreamRef.current, cameraStreamRef.current);
 
         pc.ontrack = (event) => {
             const stream = event.streams[0];
@@ -450,6 +453,8 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
         pc.oniceconnectionstatechange = () => {
             const state = pc.iceConnectionState;
             console.log(`[WebRTC] ICE state for ${targetUuid}:`, state);
+            // Video added before negotiation may only become limitable once connected
+            if (state === 'connected') capVideoSenders(pc, screenStreamRef.current, cameraStreamRef.current);
             if (state === 'failed' || state === 'disconnected') {
                 console.warn(`[WebRTC] Connection to ${targetUuid} ${state}. Tearing down for renegotiation.`);
                 pc.close();
@@ -730,10 +735,10 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                         mandatory: {
                             chromeMediaSource: 'desktop',
                             chromeMediaSourceId: sourceId,
-                            minWidth: 1280,
+                            // No minimum: a small window is sent at its own size, not upscaled
                             maxWidth: 1920,
-                            minHeight: 720,
                             maxHeight: 1080,
+                            maxFrameRate: 30,
                         }
                     }
                 });
@@ -749,6 +754,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
                 stream.getTracks().forEach(track => {
                     pc.addTrack(track, stream);
                 });
+                capVideoSenders(pc, stream, cameraStreamRef.current);
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 sendSignal({ type: 'offer', sdp: offer, target: targetUuid });
@@ -813,6 +819,7 @@ export const useWebRTC = (authState, uuid, roomWs, onMessageReceived, selectedIn
             announceState({ isCameraOn: true });
             await Promise.all(Object.entries(peerConnections.current).map(async ([targetUuid, pc]) => {
                 stream.getVideoTracks().forEach(track => pc.addTrack(track, stream));
+                capVideoSenders(pc, screenStreamRef.current, stream);
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 sendSignal({ type: 'offer', sdp: offer, target: targetUuid });

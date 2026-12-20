@@ -89,6 +89,8 @@ const MediaEmbed = ({ url }) => {
                 <img
                     src={thumb}
                     alt="YouTube video"
+                    loading="lazy"
+                    decoding="async"
                     style={{ width: '100%', display: 'block', aspectRatio: '16/9', objectFit: 'cover' }}
                     onError={(e) => { e.target.src = `https://img.youtube.com/vi/${videoId}/mqdefault.jpg`; }}
                 />
@@ -132,6 +134,8 @@ const MediaEmbed = ({ url }) => {
                     <img
                         src={previewData.src}
                         alt="embed"
+                        loading="lazy"
+                        decoding="async"
                         style={{ width: '100%', maxHeight: '350px', objectFit: 'contain', display: 'block' }}
                         onError={(e) => e.target.style.display = 'none'}
                     />
@@ -146,6 +150,7 @@ const MediaEmbed = ({ url }) => {
                 <video
                     src={previewData.src}
                     controls
+                    preload="metadata"
                     style={{ width: '100%', maxHeight: '350px', display: 'block' }}
                 />
             </div>

@@ -229,9 +229,15 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
             reconnectDelay.current = 1000;
             connectToLobby();
             fetchConversations();
+            // Every 5 s while the window is shown (the footer displays the latency); in the tray
+            // or minimised every 30 s is enough to keep the connection alive and saves data.
+            let lastPing = 0;
             const interval = setInterval(() => {
+                const now = Date.now();
+                if (document.hidden && now - lastPing < 30000) return;
                 if (lobbyWs.current?.readyState === WebSocket.OPEN) {
-                    lobbyWs.current.send(JSON.stringify({ type: 'ping', timestamp: Date.now() }));
+                    lastPing = now;
+                    lobbyWs.current.send(JSON.stringify({ type: 'ping', timestamp: now }));
                 }
             }, 5000);
             return () => {
