@@ -446,6 +446,7 @@ const AppLayout = () => {
                                 setAttachment={chat.setAttachment}
                                 isUploading={chat.isUploading}
                                 handleFileSelect={chat.handleFileSelect}
+                                setAttachmentOriginal={chat.setAttachmentOriginal}
                                 handleMessageContextMenu={chat.handleMessageContextMenu}
                                 editingMessageId={chat.editingMessageId}
                                 setEditingMessageId={chat.setEditingMessageId}

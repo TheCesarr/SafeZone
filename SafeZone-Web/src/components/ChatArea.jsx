@@ -16,6 +16,7 @@ import ProfileCard from './ProfileCard';
 import { PERMISSIONS, hasPermission } from '../utils/permissions';
 import { useUIContext } from '../contexts/UIContext';
 import { SPOILER_SPLIT, hideSpoilers } from '../utils/spoiler';
+import { formatBytes, MAX_UPLOAD } from '../utils/imageCompress';
 
 // Messages from the same author closer than this are shown as one group
 const NO_MESSAGES = [];
@@ -103,6 +104,7 @@ const ChatArea = ({
     setAttachment,
     isUploading,
     handleFileSelect,
+    setAttachmentOriginal,
     editingMessageId,
     setEditingMessageId,
     editText,
@@ -1009,7 +1011,30 @@ const ChatArea = ({
                     <Paperclip size={18} color={colors.textMuted} aria-hidden="true" />
                     <span style={{ flexGrow: 1, color: colors.text, fontSize: '14px', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {attachment.name} <span style={{ color: colors.textMuted }}>({attachment.type})</span>
+                        {attachment.canSwitch && (
+                            <span style={{ color: colors.textMuted, marginLeft: '6px' }}>
+                                {attachment.compressed
+                                    ? `· ${formatBytes(attachment.originalSize)} → ${formatBytes(attachment.size)}`
+                                    : `· Orijinal kalite, ${formatBytes(attachment.size)}`}
+                            </span>
+                        )}
                     </span>
+                    {attachment.canSwitch && setAttachmentOriginal && (() => {
+                        const tooBig = attachment.compressed && attachment.originalSize > MAX_UPLOAD;
+                        return (
+                            <button
+                                type="button"
+                                className="sz-attach-quality"
+                                disabled={isUploading || tooBig}
+                                onClick={() => setAttachmentOriginal(attachment.compressed)}
+                                title={tooBig ? 'Orijinal dosya 10 MB sınırını aşıyor' : attachment.compressed
+                                    ? 'Resmi küçültmeden, olduğu gibi gönder'
+                                    : 'Resmi küçült: daha az veri, ekranda aynı görünüm'}
+                            >
+                                {isUploading ? 'Yükleniyor…' : attachment.compressed ? 'Orijinal kalitede gönder' : 'Sıkıştır'}
+                            </button>
+                        );
+                    })()}
                     <button
                         type="button"
                         onClick={() => setAttachment(null)}

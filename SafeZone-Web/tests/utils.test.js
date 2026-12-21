@@ -76,3 +76,29 @@ test('Opus DTX yalnızca opus satırına bir kez eklenir', async () => {
     const noOpus = { type: 'answer', sdp: 'v=0\r\na=rtpmap:96 VP8/90000\r\n' };
     assert.equal(withOpusDtx(noOpus), noOpus);
 });
+
+test('resim sıkıştırma planı: fotoğraf küçülür, ekran görüntüsü kayıpsız kalır', async () => {
+    const { planCompression, fitWithin, renameForType, formatBytes } = await import('../src/utils/imageCompress.js');
+    const MB = 1024 * 1024;
+    // Phone photo: 2560 px JPEG at 85%
+    assert.deepEqual(planCompression({ type: 'image/jpeg', size: 4 * MB, width: 4032, height: 3024 }),
+        { width: 2560, height: 1920, type: 'image/jpeg', quality: 0.85 });
+    // Small photo within the limit: untouched; small but huge in pixels: resized
+    assert.equal(planCompression({ type: 'image/jpeg', size: 600 * 1024, width: 1920, height: 1080 }), null);
+    assert.equal(planCompression({ type: 'image/jpeg', size: 900 * 1024, width: 6000, height: 1000 }).width, 2560);
+    // Screenshot: same size, lossless WebP; tiny PNG untouched; beyond 4096 px shrunk
+    assert.deepEqual(planCompression({ type: 'image/png', size: 800 * 1024, width: 2880, height: 1800 }),
+        { width: 2880, height: 1800, type: 'image/webp', quality: 1 });
+    assert.equal(planCompression({ type: 'image/png', size: 100 * 1024, width: 800, height: 600 }), null);
+    assert.equal(planCompression({ type: 'image/png', size: 3 * MB, width: 5120, height: 2880 }).width, 4096);
+    // GIF and unknown types are never touched
+    assert.equal(planCompression({ type: 'image/gif', size: 8 * MB, width: 4000, height: 4000 }), null);
+    assert.equal(planCompression({ type: 'image/heic', size: 8 * MB, width: 4000, height: 3000 }), null);
+
+    assert.deepEqual(fitWithin(3024, 4032), { width: 1920, height: 2560 }); // portrait
+    assert.equal(renameForType('Ekran Görüntüsü.PNG', 'image/webp'), 'Ekran Görüntüsü.webp');
+    assert.equal(renameForType('IMG_1.JPEG', 'image/jpeg'), 'IMG_1.jpg');
+    assert.equal(renameForType('adsiz', 'image/webp'), 'adsiz.webp');
+    assert.equal(formatBytes(3.4 * MB), '3,4 MB');
+    assert.equal(formatBytes(420 * 1024), '420 KB');
+});

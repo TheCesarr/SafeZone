@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { getUrl, getWsTicket } from '../utils/api';
 import toast from '../utils/toast';
+import { compressImage } from '../utils/imageCompress';
 
 const PAGE_SIZE = 50;
 
@@ -200,30 +201,62 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
     }
 
     // --- ACTIONS ---
-    const handleFileSelect = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-
+    // The file last picked, kept so its preview can switch between compressed and original
+    const pickedFile = useRef(null);
+    const uploadGen = useRef(0);
+    const uploadAttachment = async (file, original) => {
+        const gen = ++uploadGen.current; // a newer pick or switch wins over a slower upload
         setIsUploading(true);
-        const formData = new FormData();
-        formData.append('token', authState.token);
-        formData.append('file', file);
-
         try {
+            const prepared = original ? null : await compressImage(file);
+            const sending = prepared?.file || file;
+            const formData = new FormData();
+            formData.append('token', authState.token);
+            formData.append('file', sending);
             const res = await fetch(getUrl('/chat/upload'), { method: 'POST', body: formData });
             const data = await res.json();
+            if (gen !== uploadGen.current) return;
             if (data.status === 'success') {
-                setAttachment(data);
+                setAttachment({
+                    ...data,
+                    originalSize: file.size,
+                    size: sending.size,
+                    compressed: !!prepared?.compressed,
+                    // Only images that got smaller offer the switch back to the original
+                    canSwitch: !!prepared?.compressed || original,
+                });
             } else {
                 toast.error("Yükleme başarısız: " + data.message);
             }
         } catch (err) {
             console.error(err);
-            toast.error("Dosya yükleme hatası!");
+            if (gen === uploadGen.current) toast.error("Dosya yükleme hatası!");
         } finally {
-            setIsUploading(false);
+            if (gen === uploadGen.current) setIsUploading(false);
         }
+    };
+
+    const handleFileSelect = async (e) => {
+        const file = e.target.files[0];
+        e.target.value = ''; // picking the same file again still fires onChange
+        if (!file) return;
+        pickedFile.current = file;
+        await uploadAttachment(file, false);
     }
+
+    // Removing (or sending) the attachment also drops an upload still on its way
+    const clearAttachment = () => {
+        uploadGen.current++;
+        pickedFile.current = null;
+        setIsUploading(false);
+        setAttachment(null);
+    };
+
+    /** Re-upload the picked image in original quality (true) or compressed again (false). */
+    const setAttachmentOriginal = async (original) => {
+        if (!pickedFile.current) return;
+        await uploadAttachment(pickedFile.current, original);
+    };
 
     const handleTyping = (e) => {
         setInputText(e.target.value);
@@ -266,7 +299,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         }
 
         setInputText("");
-        setAttachment(null);
+        clearAttachment();
         return true;
     }
 
@@ -320,7 +353,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
     return {
         messages, setMessages,
         inputText, setInputText,
-        attachment, setAttachment,
+        attachment, setAttachment: (v) => (v ? setAttachment(v) : clearAttachment()),
         isUploading,
         typingUsers,
         messageContextMenu, setMessageContextMenu,
@@ -343,6 +376,7 @@ export const useChat = (authState, uuid, chatWs, roomWs, onIncomingMessage) => {
         handleIncomingMessage,
 
         handleFileSelect,
+        setAttachmentOriginal,
         handleTyping,
         sendChatMessage,
         slowmodeUntil,

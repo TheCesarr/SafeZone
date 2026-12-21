@@ -3268,6 +3268,28 @@ select.sz-input { cursor: pointer; }
 .sz-2fa-on-head { display: flex; align-items: center; gap: 12px; color: var(--sz-success, #23a55a); }
 .sz-2fa-on-head strong { color: var(--sz-text); }
 
+/* Chat attachment preview: compressed / original quality switch */
+.sz-attach-quality {
+    flex-shrink: 0;
+    background: none;
+    border: 1px solid var(--sz-border);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 13px;
+    color: #b9a8ff;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+.sz-attach-quality:hover:not(:disabled) {
+    background: rgba(123, 97, 255, 0.14);
+    color: #fff;
+}
+.sz-attach-quality:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
 /* Windows "Animasyonları göster" kapalıysa (prefers-reduced-motion): geçişler anında olur */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
