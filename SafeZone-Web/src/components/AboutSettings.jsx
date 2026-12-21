@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import toast from '../utils/toast';
 import { SITE_URL, RELEASES_URL, PRIVACY_URL, TERMS_URL, RELEASE_API } from '../utils/links';
+import { errorReportsEnabled, loadErrorReportPref, setErrorReportsEnabled } from '../utils/errorReport';
 
 /**
  * Release notes are plain Markdown from GitHub. They are shown as text (never as HTML):
@@ -45,6 +46,12 @@ const AboutSettings = () => {
     const version = __APP_VERSION__;
     const [notes, setNotes] = useState({ state: 'loading', text: '' });
     const canCheck = !!window.SAFEZONE_API?.checkForUpdates;
+    const [reports, setReports] = useState(errorReportsEnabled());
+    useEffect(() => { loadErrorReportPref().then(setReports); }, []);
+    const toggleReports = (on) => {
+        setReports(on);
+        setErrorReportsEnabled(on).catch(() => toast.error('Ayar kaydedilemedi.'));
+    };
 
     useEffect(() => {
         let alive = true;
@@ -82,6 +89,23 @@ const AboutSettings = () => {
                 {notes.state === 'ok' && (notes.text.trim()
                     ? <ReleaseNotes text={notes.text} />
                     : <p className="sz-set-hint">Bu sürüm için not yazılmamış.</p>)}
+            </section>
+
+            <section className="sz-set-section">
+                <h3 className="sz-set-label">Hata raporları</h3>
+                <label className="sz-set-row">
+                    <span>
+                        <span className="sz-set-row-label">Hata raporlarını gönder</span>
+                        <span className="sz-set-row-desc">
+                            Uygulama çökerse ya da bir hata olursa, ne bozulduğu (hata mesajı, sürüm, işletim sistemi)
+                            SafeZone sunucusuna gönderilir. Mesajların ve kişisel bilgilerin gönderilmez.
+                        </span>
+                    </span>
+                    <span className="sz-switch">
+                        <input type="checkbox" role="switch" checked={reports} onChange={e => toggleReports(e.target.checked)} />
+                        <span aria-hidden="true" />
+                    </span>
+                </label>
             </section>
 
             <section className="sz-set-section">

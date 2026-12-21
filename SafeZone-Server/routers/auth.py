@@ -556,6 +556,7 @@ async def delete_account(data: DeleteAccount, request: Request):
             "DELETE FROM server_layouts WHERE user_id = ?",
             "DELETE FROM block_list WHERE blocker_id = ? OR blocked_id = ?",
             "DELETE FROM sessions WHERE user_id = ?",
+            "UPDATE client_errors SET last_user_id = NULL WHERE last_user_id = ?",
         ):
             c.execute(sql, (uid,) * sql.count("?"))
         c.execute("DELETE FROM voice_logs WHERE user_id = ?", (username,))

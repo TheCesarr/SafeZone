@@ -276,3 +276,47 @@ def test_uploads_are_cached_and_not_gzipped(client):
     assert r.status_code == 200
     assert "immutable" in r.headers.get("cache-control", "")
     assert r.headers.get("content-encoding") is None
+
+
+# ── crash / error reports ────────────────────────────────────────────────────
+
+def _make_sysadmin(user):
+    from database import get_db_connection
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET is_sysadmin = 1 WHERE username = ?", (user["username"],))
+    conn.commit()
+    conn.close()
+    return {"Authorization": f"Bearer {user['token']}"}
+
+
+def test_error_reports_are_scrubbed_grouped_and_admin_only(client, make_user):
+    reporter, other, admin = make_user("rep"), make_user("rep2"), make_user("adm")
+    leaky = (f"Hata: fetch http://x/server/list?token={reporter['token']} başarısız "
+             f"({reporter['email']}) X-SafeZone-Token: {reporter['token']}")
+    body = {"kind": "arayuz", "message": leaky, "stack": "at f (app.js:12:34)\nat g (app.js:56:78)",
+            "version": "1.9.30", "platform": "win32"}
+    assert client.post("/diagnostics/error", json=body, headers=auth(reporter)).json()["status"] == "ok"
+    # Same error again, other line numbers and another user: one row, count 2, 2 users
+    body2 = {**body, "stack": "at f (app.js:99:1)\nat g (app.js:5:5)"}
+    client.post("/diagnostics/error", json=body2, headers=auth(other))
+    # Before sign-in: anonymous reports are accepted too
+    client.post("/diagnostics/error", json={"kind": "ana-surec", "message": "çöktü", "version": "1.9.30"})
+
+    # Only a sysadmin can read them
+    assert client.get("/admin/client-errors", headers={"Authorization": f"Bearer {reporter['token']}"}).status_code == 403
+    errors = client.get("/admin/client-errors", headers=_make_sysadmin(admin)).json()["errors"]
+    assert len(errors) == 2
+    grouped = next(e for e in errors if e["kind"] == "arayuz")
+    assert grouped["count"] == 2 and grouped["users"] == 2
+    for text in (grouped["message"], grouped["stack"] or ""):
+        assert reporter["token"] not in text and reporter["email"] not in text
+    assert "<gizli>" in grouped["message"] and "<e-posta>" in grouped["message"]
+
+    client.delete("/admin/client-errors", headers=_make_sysadmin(admin))
+    assert client.get("/admin/client-errors", headers=_make_sysadmin(admin)).json()["errors"] == []
+
+
+def test_error_reports_are_rate_limited(client):
+    for i in range(40):
+        r = client.post("/diagnostics/error", json={"kind": "promise", "message": f"döngü {i}", "version": "1.9.30"}).json()
+    assert r["status"] == "ignored"

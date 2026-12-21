@@ -52,7 +52,7 @@ JWT_SECRET = _get_or_generate_secret("JWT_SECRET")
 # can't reach each other directly (strict NAT / mobile / some home routers).
 # Set both in .env; if TURN_SECRET is empty, clients only get public STUN.
 #   TURN_SECRET=<same value as static-auth-secret in /etc/turnserver.conf>
-#   TURN_URLS=turn:31.57.156.201:3478?transport=udp,turn:31.57.156.201:3478?transport=tcp
+#   TURN_URLS=turn:turn.alanadin.com:3478?transport=udp,turn:turn.alanadin.com:3478?transport=tcp
 TURN_SECRET = os.environ.get("TURN_SECRET", "")
 TURN_URLS = [u.strip() for u in os.environ.get("TURN_URLS", "").split(",") if u.strip()]
 TURN_TTL_SECONDS = int(os.environ.get("TURN_TTL_SECONDS", "43200"))  # 12h

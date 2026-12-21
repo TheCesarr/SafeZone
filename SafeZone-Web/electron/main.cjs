@@ -1,4 +1,4 @@
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell, protocol, net, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, Notification, shell, protocol, net, Tray, Menu, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -14,7 +14,10 @@ try {
     console.error("[Electron] Could not load build_config.cjs, defaulting to client.", e);
 }
 
-// ── Server Config (dynamic — edit server-config.json, no rebuild needed) ─────
+// ── Server Config ────────────────────────────────────────────────────────────
+// electron/server-config.json is the ONE place the server address lives (it is copied
+// next to the .exe by electron-builder). Moving to a new server or a domain:
+//   { "serverHost": "api.example.com", "serverPort": 443, "useHttps": true }
 const SERVER_CONFIG_PATHS = [
     // Packaged app: next to the .exe / app resources
     path.join(process.resourcesPath || '', 'server-config.json'),
@@ -22,8 +25,8 @@ const SERVER_CONFIG_PATHS = [
     path.join(__dirname, 'server-config.json'),
 ];
 
-let serverHost = '31.57.156.201';  // fallback if file is missing
-let serverPort = 8000;
+let serverHost = null;
+let serverPort = null;
 let useHttps = false;
 
 for (const configPath of SERVER_CONFIG_PATHS) {
@@ -42,25 +45,32 @@ for (const configPath of SERVER_CONFIG_PATHS) {
     }
 }
 
+if (!serverHost) {
+    if (app.isPackaged) {
+        // No silent fallback: a token must never go to a server the build didn't name
+        dialog.showErrorBox('SafeZone', 'Sunucu ayarı (server-config.json) bulunamadı. Lütfen SafeZone\'u yeniden kur.');
+        app.exit(1);
+    }
+    serverHost = '127.0.0.1'; // development without a config file: a local API
+}
+if (!serverPort) serverPort = useHttps ? 443 : 8000;
+
 const SERVER_BASE = `${serverHost}:${serverPort}`;
 const SERVER_HTTP = `${useHttps ? 'https' : 'http'}://${SERVER_BASE}`;
 console.log(`[Electron] Using server: ${SERVER_HTTP} (useHttps=${useHttps})`);
 
 // ── Chromium Flags ────────────────────────────────────────────────────────────
-app.commandLine.appendSwitch('ignore-certificate-errors');
-app.commandLine.appendSwitch('allow-insecure-localhost', 'true');
+// Certificates are checked normally: with HTTPS the server needs a real certificate
+// (install_safezone.sh gets one from Let's Encrypt). Accepting any certificate would let
+// anyone on the network pose as the server and read tokens and messages.
+// Only development may use a self-signed certificate on localhost.
+if (!app.isPackaged) app.commandLine.appendSwitch('allow-insecure-localhost', 'true');
 // Only needed for HTTP — HTTPS origins are already secure
 if (!useHttps) {
     app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', SERVER_HTTP);
 }
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.disableHardwareAcceleration();
-
-// Forcefully accept all certificates (Critical for WSS connection)
-app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
-    event.preventDefault();
-    callback(true);
-});
 
 // ── AutoUpdater Handlers ──────────────────────────────────────────────────────
 const log = require('electron-log');
@@ -144,7 +154,7 @@ ipcMain.on('notify', (event, { title, body, target }) => {
 // Kept in userData so they survive updates. closeToTray: the ✕ button hides the window
 // to the tray instead of quitting, so a voice call keeps going.
 const DESKTOP_SETTINGS_FILE = path.join(app.getPath('userData'), 'desktop-settings.json');
-const DESKTOP_DEFAULTS = { closeToTray: true, openAtLogin: false, startMinimized: true };
+const DESKTOP_DEFAULTS = { closeToTray: true, openAtLogin: false, startMinimized: true, errorReports: true };
 let desktopSettings = { ...DESKTOP_DEFAULTS };
 try {
     desktopSettings = { ...DESKTOP_DEFAULTS, ...JSON.parse(fs.readFileSync(DESKTOP_SETTINGS_FILE, 'utf-8')) };
@@ -169,6 +179,45 @@ ipcMain.handle('desktop-settings-set', (event, patch) => {
     try { fs.writeFileSync(DESKTOP_SETTINGS_FILE, JSON.stringify(desktopSettings, null, 2)); } catch (e) { console.warn('[Electron] Could not save desktop settings:', e.message); }
     applyLoginItem();
     return { ...desktopSettings, canAutoStart };
+});
+
+// ── Crash reports ─────────────────────────────────────────────────────────────
+// The renderer reports UI errors itself (src/utils/errorReport.js). Here: errors in this
+// process and crashed renderer / helper processes, which no page is left to report.
+// Same endpoint, same rules: only what broke, the version and the OS, and only when
+// "Hata raporlarını gönder" (Settings > About) is on.
+const sentCrashes = new Set();
+function reportCrash(kind, message, stack = '') {
+    try {
+        if (!desktopSettings.errorReports || sentCrashes.size >= 10) return;
+        const key = `${kind}|${message}`;
+        if (sentCrashes.has(key)) return;
+        sentCrashes.add(key);
+        net.fetch(`${SERVER_HTTP}/diagnostics/error`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                kind, message: String(message).slice(0, 1000), stack: String(stack || '').slice(0, 8000),
+                version: app.getVersion(), platform: `${process.platform} ${process.getSystemVersion?.() || ''}`.trim(),
+            }),
+        }).catch(() => {});
+    } catch { /* never let reporting crash the app */ }
+}
+process.on('uncaughtException', (err) => {
+    console.error('[Electron] Uncaught exception:', err);
+    if (app.isReady()) reportCrash('ana-surec', err?.message || String(err), err?.stack);
+});
+process.on('unhandledRejection', (reason) => {
+    console.error('[Electron] Unhandled rejection:', reason);
+    if (app.isReady()) reportCrash('ana-surec', reason?.message || String(reason), reason?.stack);
+});
+app.on('render-process-gone', (event, webContents, details) => {
+    if (details.reason === 'clean-exit') return;
+    reportCrash('pencere-coktu', `Pencere işlemi kapandı: ${details.reason} (çıkış kodu ${details.exitCode})`);
+});
+app.on('child-process-gone', (event, details) => {
+    if (details.reason === 'clean-exit' || details.reason === 'killed') return;
+    reportCrash('alt-surec-coktu', `${details.type}${details.name ? ` (${details.name})` : ''} işlemi kapandı: ${details.reason} (çıkış kodu ${details.exitCode})`);
 });
 
 // ── Deep links: safezone://davet/KOD ──────────────────────────────────────────

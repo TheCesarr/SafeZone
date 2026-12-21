@@ -9,18 +9,18 @@ export const STUN_SERVERS = {
 
 // ── Dynamic Server URL ────────────────────────────────────────────────────────
 // Resolution order:
-//   1. Electron IPC → main.cjs reads server-config.json (host, port, useHttps)
+//   1. Electron IPC → main.cjs reads server-config.json (host, port, useHttps):
+//      the only place the production address is written
 //   2. Vite env var VITE_SERVER_URL (for browser dev mode)
-//   3. DEFAULT_SERVER (the production server)
+//   3. Browser dev without it: the API on this machine, port 8000
 //
 // Nothing may call getUrl() before initServerUrl() has finished: AppProviders
 // renders the app only after that. getUrl() refuses instead of guessing, so a
 // request (and the token in it) can never go to a server that isn't the configured one.
 //
 // Switching the server IP or enabling HTTPS only requires editing
-// electron/server-config.json — no rebuild needed.
+// electron/server-config.json.
 
-const DEFAULT_SERVER = '31.57.156.201:8000';
 let _serverBase = null;   // "host:port"
 let _useHttps = false;  // determines http/ws vs https/wss
 
@@ -52,10 +52,10 @@ export async function initServerUrl() {
         return _serverBase;
     }
 
-    // Default: the production server
-    _serverBase = DEFAULT_SERVER;
+    // Plain browser without VITE_SERVER_URL: only ever a development setup
+    _serverBase = `${window.location.hostname || '127.0.0.1'}:8000`;
     _useHttps = false;
-    console.warn('[api] Using default server URL:', _serverBase);
+    console.warn('[api] No server configured, using the local API:', _serverBase);
     return _serverBase;
 }
 

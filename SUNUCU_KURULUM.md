@@ -304,13 +304,23 @@ Sağlayıcının panelinde güvenlik duvarı varsa aynı portları orada da aç,
 | TURN durumu | `sudo systemctl status coturn` |
 | Elle yedek al | `sudo safezone-backup` |
 | Yedekler | `sudo ls -lh /var/backups/safezone` |
+| Yedekten geri dön | `sudo safezone-restore` |
 | Sertifika durumu | `sudo certbot certificates` |
 
 **Yedekten geri dönme:**
 
 ```bash
-sudo systemctl stop safezone
-gunzip -c /var/backups/safezone/safezone-TARIH.db.gz | sudo tee /opt/safezone/SafeZone-Server/safezone.db > /dev/null
-sudo chown safezone:safezone /opt/safezone/SafeZone-Server/safezone.db
-sudo systemctl start safezone
+sudo safezone-restore                      # son yedekleri listeler
+sudo safezone-restore /var/backups/safezone/safezone-TARIH.db.gz
+sudo safezone-restore /var/backups/safezone/safezone-TARIH.db.gz --uploads   # yüklenen dosyalar da
 ```
+
+Komut yedeği önce kontrol eder (bozuksa hiçbir şeye dokunmaz), sunucuyu durdurur, mevcut veritabanını
+`SafeZone-Server/geri-yukleme-oncesi-TARIH/` klasörüne taşır, yedeği yerine koyar ve sunucuyu yeniden başlatır.
+Her şeyin yolunda olduğunu görünce o klasörü silebilirsin. Dosya yedekleri yalnızca son 3 gün için tutulur.
+
+> **Elle yapacaksan:** `safezone.db`'nin yanındaki `safezone.db-wal` ve `safezone.db-shm` dosyalarını da kaldır.
+> Sunucu düzgün kapanmadıysa bunlar eski veriyi taşır ve geri yüklenen dosyanın üstüne uygulanıp veritabanını bozar.
+
+Yedek betiği her yedeği aldıktan sonra bütünlük kontrolünden geçirir; geçmezse yedeğin adı `BOZUK-` ile başlar ve
+`systemctl status safezone-backup` hata gösterir.

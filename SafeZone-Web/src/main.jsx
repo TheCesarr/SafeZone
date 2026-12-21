@@ -5,8 +5,10 @@ import './index.css'
 import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { installTokenHeader } from './utils/api.js'
+import { installErrorReporting } from './utils/errorReport'
 
 installTokenHeader()
+installErrorReporting()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

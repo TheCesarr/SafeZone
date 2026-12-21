@@ -1,4 +1,5 @@
 import { Component } from 'react';
+import { reportError } from '../utils/errorReport';
 
 // A failed lazy chunk (usually: the app was updated while it was open) is fixed by a reload.
 const isChunkError = (err) => /dynamically imported module|Loading chunk|Failed to fetch/i.test(String(err?.message || err));
@@ -21,6 +22,7 @@ export default class ErrorBoundary extends Component {
 
     componentDidCatch(error, info) {
         console.error('[SafeZone] Arayüz hatası:', error, info?.componentStack);
+        if (!isChunkError(error)) reportError('arayuz', error, info?.componentStack || '');
     }
 
     retry = () => this.setState({ error: null });

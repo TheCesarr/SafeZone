@@ -412,6 +412,12 @@ chgrp sudo "$DEST" && chmod 750 "$DEST"
 ts="$(date +%Y%m%d-%H%M)"
 if [ -f "$SRV_DIR/safezone.db" ]; then
     sqlite3 "$SRV_DIR/safezone.db" ".backup '$DEST/safezone-$ts.db'"
+    # A backup nobody checked is a guess: fail loudly (systemd shows the unit failed)
+    if [ "$(sqlite3 "$DEST/safezone-$ts.db" 'PRAGMA integrity_check;')" != "ok" ]; then
+        mv "$DEST/safezone-$ts.db" "$DEST/BOZUK-safezone-$ts.db"
+        echo "HATA: yedek butunluk kontrolunden gecmedi: $DEST/BOZUK-safezone-$ts.db" >&2
+        exit 1
+    fi
     gzip -9 "$DEST/safezone-$ts.db"
 fi
 [ -f "$SRV_DIR/.env" ] && cp "$SRV_DIR/.env" "$DEST/env-$ts"
@@ -423,6 +429,53 @@ echo "Yedek alindi: $DEST (*-$ts*)"
 EOF
     sed -i "s|__SRV_DIR__|$SRV_DIR|" /usr/local/sbin/safezone-backup
     chmod 700 /usr/local/sbin/safezone-backup
+
+    # Geri yukleme: sudo safezone-restore /var/backups/safezone/safezone-TARIH.db.gz [--uploads]
+    cat > /usr/local/sbin/safezone-restore <<'RESTORE_EOF'
+#!/usr/bin/env bash
+# SafeZone geri yuklemesi. Yedegi once dogrular, mevcut durumu saklar, sonra degistirir.
+# Veritabani WAL kipinde: sunucu duzgun kapanmadiysa kalan eski -wal/-shm dosyalari
+# geri yuklenen dosyanin uzerine uygulanir ve veritabanini bozar; onlar da kenara alinir.
+set -euo pipefail
+SRV_DIR="__SRV_DIR__"
+SVC_USER="__SVC_USER__"
+SRC="${1:-}"
+if [ -z "$SRC" ] || [ ! -f "$SRC" ]; then
+    echo "Kullanim: sudo safezone-restore /var/backups/safezone/safezone-TARIH.db.gz [--uploads]"
+    echo "Son yedekler:"; ls -1t /var/backups/safezone/safezone-*.db.gz 2>/dev/null | head -5
+    exit 1
+fi
+tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+case "$SRC" in *.gz) gunzip -c "$SRC" > "$tmp" ;; *) cp "$SRC" "$tmp" ;; esac
+if [ "$(sqlite3 "$tmp" 'PRAGMA integrity_check;')" != "ok" ]; then
+    echo "Yedek bozuk, hicbir sey degistirilmedi: $SRC" >&2; exit 1
+fi
+UPLOADS=""
+if [ "${2:-}" = "--uploads" ]; then
+    stamp="$(basename "$SRC" | sed -E 's/^safezone-(.*)\.db(\.gz)?$/\1/')"
+    UPLOADS="$(dirname "$SRC")/uploads-$stamp.tar.gz"
+    [ -f "$UPLOADS" ] || { echo "Eslesen dosya yedegi yok: $UPLOADS (yalnizca son 3 gunun dosyalari tutulur)" >&2; exit 1; }
+fi
+ts="$(date +%Y%m%d-%H%M%S)"
+KEEP="$SRV_DIR/geri-yukleme-oncesi-$ts"
+systemctl stop safezone
+mkdir -p "$KEEP"
+for f in safezone.db safezone.db-wal safezone.db-shm; do
+    if [ -e "$SRV_DIR/$f" ]; then mv "$SRV_DIR/$f" "$KEEP/"; fi
+done
+install -m 600 -o "$SVC_USER" -g "$SVC_USER" "$tmp" "$SRV_DIR/safezone.db"
+if [ -n "$UPLOADS" ]; then
+    if [ -d "$SRV_DIR/uploads" ]; then mv "$SRV_DIR/uploads" "$KEEP/uploads"; fi
+    tar -xzf "$UPLOADS" -C "$SRV_DIR"
+    chown -R "$SVC_USER:$SVC_USER" "$SRV_DIR/uploads"
+fi
+chmod 700 "$KEEP"
+systemctl start safezone
+echo "Geri yuklendi: $SRC${UPLOADS:+ ve $UPLOADS}"
+echo "Onceki durum burada saklandi (isin bitince silebilirsin): $KEEP"
+RESTORE_EOF
+    sed -i -e "s|__SRV_DIR__|$SRV_DIR|" -e "s|__SVC_USER__|$SVC_USER|" /usr/local/sbin/safezone-restore
+    chmod 700 /usr/local/sbin/safezone-restore
     cat > /etc/systemd/system/safezone-backup.service <<'EOF'
 [Unit]
 Description=SafeZone yedegi

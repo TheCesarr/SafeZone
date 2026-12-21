@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { getUrl } from '../utils/api';
 import { useToast } from '../hooks/useToast';
-import { ChartColumn, LogIn, Pencil, RotateCcw, Server, ShieldCheck, Trash2, Users } from 'lucide-react';
+import { Bug, ChartColumn, LogIn, Pencil, RotateCcw, Server, ShieldCheck, Trash2, Users } from 'lucide-react';
 
 const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient }) => {
-    const [activeTab, setActiveTab] = useState('overview'); // overview, users, servers
+    const [activeTab, setActiveTab] = useState('overview'); // overview, users, servers, errors
     const [stats, setStats] = useState({ users: '-', servers: '-', total_servers: '-' });
     const [users, setUsers] = useState([]);
     const [servers, setServers] = useState([]);
+    const [clientErrors, setClientErrors] = useState([]);
+    const [openError, setOpenError] = useState(null);
     const [loading, setLoading] = useState(false);
     const { showToast } = useToast();
 
@@ -53,6 +55,22 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
         const data = await fetchAPI('/admin/servers');
         if (data) setServers(data);
         setLoading(false);
+    };
+
+    const fetchClientErrors = async () => {
+        setLoading(true);
+        const data = await fetchAPI('/admin/client-errors');
+        if (data) setClientErrors(data.errors || []);
+        setLoading(false);
+    };
+
+    const deleteClientError = async (id) => {
+        if (await fetchAPI(`/admin/client-errors/${id}`, 'DELETE')) setClientErrors(prev => prev.filter(e => e.id !== id));
+    };
+
+    const clearClientErrors = async () => {
+        if (!window.confirm('Tüm hata raporları silinsin mi? Bu geri alınamaz.')) return;
+        if (await fetchAPI('/admin/client-errors', 'DELETE')) setClientErrors([]);
     };
 
     const handleJoinClick = async (serverId) => {
@@ -135,6 +153,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
         if (activeTab === 'overview') fetchStats();
         if (activeTab === 'users') fetchUsers();
         if (activeTab === 'servers') fetchServers();
+        if (activeTab === 'errors') fetchClientErrors();
         // Loads when a tab is opened; the fetchers are re-created each render and would loop
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeTab]);
@@ -292,6 +311,45 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                         </div>
                     </div>
                 );
+            case 'errors':
+                return (
+                    <div style={{ padding: 20 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 6 }}>
+                            <h2 style={{ margin: 0 }}>Hata Raporları ({clientErrors.length})</h2>
+                            {clientErrors.length > 0 && (
+                                <button onClick={clearClientErrors} style={{ marginLeft: 'auto', padding: '8px 14px', background: '#ED4245', color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer' }}>Tümünü sil</button>
+                            )}
+                        </div>
+                        <p style={{ color: '#b9bbbe', margin: '0 0 16px', fontSize: 13 }}>
+                            Uygulamalardan gelen çökme ve hata raporları. Aynı hata tek satırda toplanır; ayrıntı için satıra tıkla.
+                        </p>
+                        {clientErrors.length === 0 ? (
+                            <div style={{ ...cardStyle, color: '#b9bbbe' }}>Hiç hata raporu yok.</div>
+                        ) : (
+                            <div style={{ background: '#2f3136', borderRadius: 8, overflow: 'hidden' }}>
+                                {clientErrors.map(e => (
+                                    <div key={e.id} style={{ borderBottom: '1px solid #202225' }}>
+                                        <div onClick={() => setOpenError(openError === e.id ? null : e.id)} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '12px 15px', cursor: 'pointer' }}>
+                                            <span style={{ minWidth: 44, textAlign: 'center', padding: '2px 6px', borderRadius: 10, background: '#ED4245', color: '#fff', fontSize: 12, fontWeight: 600 }} title="Kaç kez">{e.count}×</span>
+                                            <span style={{ flex: 1, minWidth: 0 }}>
+                                                <span style={{ display: 'block', color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{e.message}</span>
+                                                <span style={{ fontSize: 12, color: '#b9bbbe' }}>
+                                                    {e.kind} · v{e.version || '?'} · {e.users} kullanıcı · son: {e.last_seen}{e.platform ? ` · ${e.platform}` : ''}
+                                                </span>
+                                            </span>
+                                            <button onClick={(ev) => { ev.stopPropagation(); deleteClientError(e.id); }} title="Sil" aria-label="Raporu sil" style={{ background: 'none', border: 'none', color: '#b9bbbe', cursor: 'pointer' }}><Trash2 size={16} aria-hidden="true" /></button>
+                                        </div>
+                                        {openError === e.id && (
+                                            <pre style={{ margin: 0, padding: '10px 15px 14px', background: '#202225', color: '#dcddde', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 320, overflow: 'auto' }}>
+                                                {e.message}{e.stack ? `\n\n${e.stack}` : ''}{`\n\nİlk görülme: ${e.first_seen}`}
+                                            </pre>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                );
             default:
                 return null;
         }
@@ -312,6 +370,7 @@ const AdminDashboard = ({ authState, onLogout, onJoinServer, onSwitchToClient })
                     <div onClick={() => setActiveTab('overview')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'overview' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'overview' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ChartColumn size={16} aria-hidden="true" /> Özet</span></div>
                     <div onClick={() => setActiveTab('users')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'users' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'users' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Users size={16} aria-hidden="true" /> Kullanıcılar</span></div>
                     <div onClick={() => setActiveTab('servers')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'servers' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'servers' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Server size={16} aria-hidden="true" /> Sunucular</span></div>
+                    <div onClick={() => setActiveTab('errors')} style={{ padding: '10px 15px', borderRadius: 4, cursor: 'pointer', background: activeTab === 'errors' ? '#40444b' : 'transparent', marginBottom: 5, color: activeTab === 'errors' ? '#fff' : '#b9bbbe' }}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Bug size={16} aria-hidden="true" /> Hata Raporları</span></div>
                 </div>
 
                 <div style={{ padding: 20, borderTop: '1px solid #202225' }}>

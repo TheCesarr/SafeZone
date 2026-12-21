@@ -12,7 +12,7 @@ import datetime
 from urllib.parse import quote
 
 # Routers
-from routers import auth, server, channel, friends, chat, user, admin, voice, moderation, twofa, recovery
+from routers import auth, server, channel, friends, chat, user, admin, voice, moderation, twofa, recovery, diagnostics
 
 # Expired sessions already stop working (active_sessions view); a daily purge just
 # keeps the table small.
@@ -50,8 +50,8 @@ ALLOWED_ORIGINS = (
         "http://127.0.0.1:5199",
         "http://localhost:3000",
         "http://localhost",
-        "http://31.57.156.201",
-        "https://31.57.156.201",
+        # The desktop app's pages come from app://safezone whatever server it talks to,
+        # so a new server address or domain needs no change here
         "app://safezone",    # Electron renderer (packaged app, app:// protocol)
         "app://.",
     ]
@@ -133,6 +133,7 @@ app.include_router(voice.router)
 app.include_router(moderation.router)
 app.include_router(twofa.router)
 app.include_router(recovery.router)
+app.include_router(diagnostics.router)
 
 @app.get("/")
 async def root():

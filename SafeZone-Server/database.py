@@ -460,6 +460,28 @@ MIGRATIONS = [
      );
      CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
      """),
+
+    # ── v22: crash / error reports from the apps (routers/diagnostics.py). One row per
+    #    distinct error and version; repeats only raise `count`.
+    (22, "client_errors",
+     """
+     CREATE TABLE IF NOT EXISTS client_errors (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         fingerprint TEXT NOT NULL,
+         version TEXT NOT NULL DEFAULT '',
+         kind TEXT NOT NULL,
+         message TEXT NOT NULL,
+         stack TEXT,
+         platform TEXT,
+         count INTEGER NOT NULL DEFAULT 1,
+         users INTEGER NOT NULL DEFAULT 0,
+         last_user_id INTEGER,
+         first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+         last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+     );
+     CREATE UNIQUE INDEX IF NOT EXISTS idx_client_errors_fp ON client_errors(fingerprint, version);
+     CREATE INDEX IF NOT EXISTS idx_client_errors_seen ON client_errors(last_seen);
+     """),
 ]
 
 
