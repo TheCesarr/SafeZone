@@ -87,18 +87,11 @@ export const useLobby = (authState, uuid, fetchServers, onFriendRequest, onUnrea
                 if (data.type === 'lobby_update') {
                     setTotalUsers(data.total_online);
 
-                    // Only trigger server refresh if room occupancy actually changed
+                    // Who is in which room arrives here in full. The server list carries no
+                    // occupancy, so joining / leaving a voice channel needs no list reload
+                    // (structural changes come as 'servers_changed').
                     const newRoomDetails = data.room_details || {};
-                    setRoomDetails(prev => {
-                        const prevStr = JSON.stringify(prev);
-                        const newStr = JSON.stringify(newRoomDetails);
-                        if (prevStr !== newStr && fetchServers) {
-                            // Debounce: only fetch after brief settle
-                            clearTimeout(lobbyWs.current._serverRefreshTimer);
-                            lobbyWs.current._serverRefreshTimer = setTimeout(() => fetchServers(), 2000);
-                        }
-                        return prevStr !== newStr ? newRoomDetails : prev;
-                    });
+                    setRoomDetails(prev => (JSON.stringify(prev) === JSON.stringify(newRoomDetails) ? prev : newRoomDetails));
 
                     // Parse Online Users
                     const ids = [];
